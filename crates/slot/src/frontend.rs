@@ -1594,12 +1594,14 @@ fn sync_about(app: &mut App, compositor: &mut Compositor, state: &mut AboutFace)
     app.set_sticker_face(id);
 }
 
-/// The textures the core picker reuses from one cart to the next.
+/// The textures the core picker reuses from one cart to the next, and a UMD's disc and shell.
 #[derive(Default)]
 struct CoreTextures {
     interior: Option<TexId>,
     board: Option<TexId>,
     lid: Option<TexId>,
+    disc: Option<TexId>,
+    shell: Option<TexId>,
 }
 
 fn sync_core_picker(
@@ -1649,6 +1651,23 @@ fn sync_core_picker(
         &faces.lid.rgba,
     );
     app.set_core_board_faces(board_id, lid_id);
+    if let Some(spin) = &faces.spin {
+        let disc = upload_rgba(
+            compositor,
+            &mut tex.disc,
+            spin.disc.w,
+            spin.disc.h,
+            &spin.disc.rgba,
+        );
+        let shell = upload_rgba(
+            compositor,
+            &mut tex.shell,
+            spin.shell.w,
+            spin.shell.h,
+            &spin.shell.rgba,
+        );
+        app.set_spin_faces(faces.stem.clone(), disc, shell);
+    }
     *built = Some(faces.stem);
 }
 

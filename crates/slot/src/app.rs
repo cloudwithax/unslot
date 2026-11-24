@@ -21,9 +21,9 @@ use slot_ui::{
     BezelArt, ButtonLegend, ClockPicker, Draw, FfState, Hud, HudKind, Icon, KeyLayout, Keyboard,
     KeyboardTex, Legend, LinkBadge, ListIcon, ListPage, ListRow, Media, Millis, Mould, PicturePage,
     Placed, Polaroids, PowerChoice, QrPage, QuickMenu, QuickMenuFaces, QuickRow, QuickValue,
-    Refusal, Shelf, SlotChrome, TexId, TextPage, Toast, Typed, CART_W, CHIP_H, CHIP_U, CHIP_V,
-    CHIP_W, HINT_EDGE, HOP_LIFT, MOUTH_H, REPEAT_DELAY_MS, SHADOW_H, SHADOW_W, SOCKET_H, SOCKET_U,
-    SOCKET_V, SOCKET_W, TURN_PAD,
+    Refusal, Shelf, SlotChrome, Spun, TexId, TextPage, Toast, Typed, CART_W, CHIP_H, CHIP_U,
+    CHIP_V, CHIP_W, HINT_EDGE, HOP_LIFT, MOUTH_H, REPEAT_DELAY_MS, SHADOW_H, SHADOW_W, SOCKET_H,
+    SOCKET_U, SOCKET_V, SOCKET_W, TURN_PAD,
 };
 
 use crate::apps::music::Music;
@@ -618,6 +618,9 @@ pub struct App {
     refused_from: Option<f32>,
     alert_face: Option<TexId>,
     shutdown_faces: Vec<(TexId, u32, u32)>,
+    /// The disc and the cut-open shell of the highlighted cart, by its stem, for a medium whose
+    /// disc turns inside a still shell.
+    spin_faces: Option<(String, TexId, TexId)>,
     core_picker: Option<CorePicker>,
     core_board_face: Option<TexId>,
     core_interior_face: Option<TexId>,
@@ -942,6 +945,7 @@ impl App {
             refused_from: None,
             alert_face: None,
             shutdown_faces: Vec::new(),
+            spin_faces: None,
             core_picker: None,
             core_board_face: None,
             core_interior_face: None,
@@ -8807,8 +8811,8 @@ impl App {
         self.refusal.is_some_and(|r| r.active(now))
     }
 
-    /// When into the insert its core may start: at once, but for a disc, once it has spun and
-    /// the screen has gone black.
+    /// When into the insert its core may start: at once, but for a disc or a UMD, once it has
+    /// spun and the screen has gone black.
     fn spawn_at(&self) -> f32 {
         let Phase::Inserting {
             cart,
@@ -8819,7 +8823,7 @@ impl App {
             return 0.0;
         };
         match self.shelf().find(cart) {
-            Some((c, _, _)) if Media::of(c.platform) == Some(Media::Disc) => {
+            Some((c, _, _)) if Media::of(c.platform).is_some_and(Media::spins) => {
                 INSERT_S + SPIN_S + DARK_S
             }
             _ => 0.0,
@@ -9399,6 +9403,7 @@ impl App {
             scale,
             seat: 1.0,
             turn: 0.0,
+            spun: None,
             alert: None,
             dim: 0.0,
             screen: 0.0,
@@ -9464,6 +9469,15 @@ impl App {
         };
         let alpha = self.alert_alpha();
         let (rest, scale) = self.shelf().selected_at(self.canvas());
+        let at = Media::of(cart.platform).and_then(slot_ui::spin_at);
+        let spun = match (&self.spin_faces, at) {
+            (Some((built, disc, shell)), Some(at)) if built == stem => Some(Spun {
+                disc: *disc,
+                shell: *shell,
+                at,
+            }),
+            _ => None,
+        };
         SlotChrome {
             cart,
             face,
@@ -9471,7 +9485,12 @@ impl App {
             rest,
             scale,
             seat: self.seat(),
-            turn: self.disc_turn(),
+            // A caddy whose disc has not been cut out of it stays still rather than spin whole.
+            turn: match at.is_some() && spun.is_none() {
+                true => 0.0,
+                false => self.disc_turn(),
+            },
+            spun,
             alert: self.alert_face.filter(|_| alpha > 0.0).map(|t| (t, alpha)),
             dim,
             screen: self.screen,
@@ -9521,6 +9540,12 @@ impl App {
         self.core_board_face = Some(board);
         self.core_lid_face = Some(lid);
         self.core_faces_stem = self.selected_stem().map(str::to_string);
+    }
+
+    /// The disc and cut-open shell `stem`'s face was split into, which turn and stay still as
+    /// it spins up in the slot.
+    pub fn set_spin_faces(&mut self, stem: String, disc: TexId, shell: TexId) {
+        self.spin_faces = Some((stem, disc, shell));
     }
 
     pub fn set_core_part_faces(

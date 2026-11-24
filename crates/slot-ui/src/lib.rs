@@ -41,6 +41,7 @@ mod shelf;
 mod shell;
 mod silhouette;
 mod slot_chrome;
+mod spin;
 mod sticker;
 pub mod text;
 mod text_page;
@@ -122,8 +123,9 @@ pub use shell::{
 pub use silhouette::{gb_silhouette, silhouette, GbShell};
 pub use slot_chrome::{
     draw_empty_slot, draw_slot_name, draw_slot_name_above, draw_slot_title, ease, edge, housing,
-    opening, recess, slot_name_y, SlotChrome, ALERT_PX, LIP_H, MOUTH_H, MOUTH_W,
+    opening, recess, slot_name_y, SlotChrome, Spun, ALERT_PX, LIP_H, MOUTH_H, MOUTH_W,
 };
+pub use spin::{spin_at, spin_faces, SpinFaces};
 pub use sticker::{
     draw_sticker, head_rows, sticker_face, sticker_lines, sticker_rect, StickerFields, COPYRIGHT,
     CREDITS, DC, FORK, HOME, ORIGIN, STICKER_H, STICKER_W,

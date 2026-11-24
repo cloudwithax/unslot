@@ -182,6 +182,7 @@ fn the_slot_takes_over_the_cart_where_the_row_had_it() {
         scale,
         seat: 0.0,
         turn: 0.0,
+        spun: None,
         alert: None,
         dim: 0.0,
         screen: 0.0,

@@ -503,6 +503,21 @@ impl Media {
             ring(w, h, inner, outer)
         }))
     }
+
+    /// Whether it spins up once it seats: a disc, and the UMD's inside its caddy.
+    pub fn spins(self) -> bool {
+        matches!(self, Media::Disc | Media::Umd)
+    }
+
+    /// The round window a medium's disc turns behind while its shell stays still, x, y, w, h in
+    /// the shell's pixels: the UMD's, which its label fills. None for a bare disc, which turns
+    /// whole.
+    pub fn window(self) -> Option<(u32, u32, u32, u32)> {
+        match self {
+            Media::Umd => Some(self.label()),
+            _ => None,
+        }
+    }
 }
 
 /// A ring's coverage over a w by h box centred on it, the radii as fractions of the half width,
