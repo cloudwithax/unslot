@@ -11,16 +11,17 @@ use slot_store::{format_stamp, Appearance, BezelPick, Platform as Console};
 use slot_ui::{
     badge_face, bezel_face, chip_face, chip_shadow_face, core_button_legends, date_time,
     default_game_bezel_face, footer_ink, hint_face, icon_face, keyboard_cap_faces, keyboard_faces,
-    keyboard_text_face, link_button_legends, menu_face, mould_shadow, photo_face, quick_caret_face,
-    quick_label_face, quick_legend_faces, quick_pointer_face, rebuild_count_face,
-    rebuild_title_face, set_clock_hint_face, slot_back, slot_back_light, slot_front,
-    slot_front_light, socket_face, sticker_face, time_text, title_face, toast_face, value_face,
-    wallpaper_face, word_ink, BezelArt, CartFace, GbShell, Icon, KeyLayout, KeyTex, Keyboard,
-    LinkBadge, Mould, PowerChoice, QuickMenuFaces, QuickRow, QuickValue, RebuildScreen,
-    StickerFields, Toast, UndoFace, ALERT_PX, BOLT_PX, HUD_ICON_PX, HUD_INK, LEGEND,
+    keyboard_text_face, letter_face, letter_panel_face, letter_pill_face, link_button_legends,
+    menu_face, mould_shadow, photo_face, quick_caret_face, quick_label_face, quick_legend_faces,
+    quick_pointer_face, rebuild_count_face, rebuild_title_face, set_clock_hint_face, slot_back,
+    slot_back_light, slot_front, slot_front_light, socket_face, sticker_face, time_text,
+    title_face, toast_face, value_face, wallpaper_face, word_ink, BezelArt, CartFace, GbShell,
+    Icon, KeyLayout, KeyTex, Keyboard, LetterFaces, LinkBadge, Mould, PowerChoice, QuickMenuFaces,
+    QuickRow, QuickValue, RebuildScreen, StickerFields, Toast, UndoFace, ALERT_PX, BOLT_PX,
+    HUD_ICON_PX, HUD_INK, LEGEND,
 };
 
-use crate::app::{App, LinkRow, Phase};
+use crate::app::{App, Ground, LinkRow, Phase};
 use crate::build_info::Build;
 use crate::cart_faces::CartFaces;
 use crate::face_builder::FaceBuilder;
@@ -98,6 +99,7 @@ pub struct Frontend {
     quick_boot_logo: QuickTheme,
     quick_hostname: QuickTheme,
     wallpaper: WallpaperSync,
+    letters: LetterSync,
     page: PageSync,
     keyboard: KeyboardSync,
     trophies: TrophySync,
@@ -188,9 +190,25 @@ impl Default for ShaderSync {
 struct WallpaperSync {
     tex: Option<TexId>,
     image: Option<String>,
+    /// The wallpaper blurred small, for the letters' glass, made as it is read.
+    frost: Option<UndoFace>,
     label: String,
     dim: Option<TexId>,
     lit: Option<TexId>,
+}
+
+/// The letters' pictures: each letter made once, the box for as many as the shelf has, and the
+/// blurred picture behind them.
+#[derive(Default)]
+struct LetterSync {
+    glyphs: std::collections::HashMap<char, [TexId; 2]>,
+    panel: Option<TexId>,
+    panel_size: (u32, u32),
+    panel_for: Option<(usize, usize)>,
+    pill: Option<(TexId, u32, u32)>,
+    shown: Vec<char>,
+    frost: Option<TexId>,
+    frost_of: Option<(Option<Ground>, Option<String>)>,
 }
 
 #[derive(Default)]
@@ -358,6 +376,7 @@ impl Frontend {
             quick_boot_logo: QuickTheme::default(),
             quick_hostname: QuickTheme::default(),
             wallpaper: WallpaperSync::default(),
+            letters: LetterSync::default(),
             page: PageSync::default(),
             keyboard: KeyboardSync::default(),
             trophies: TrophySync::default(),
@@ -844,6 +863,12 @@ impl Frontend {
             true,
         );
         sync_wallpaper(self.session.app_mut(), compositor, &mut self.wallpaper);
+        sync_letters(
+            self.session.app_mut(),
+            compositor,
+            &mut self.letters,
+            &self.wallpaper,
+        );
         sync_page(self.session.app_mut(), compositor, &mut self.page);
         sync_keyboard(self.session.app_mut(), compositor, &mut self.keyboard);
         sync_trophies(self.session.app_mut(), compositor, &mut self.trophies);
@@ -1465,6 +1490,7 @@ fn sync_wallpaper(app: &mut App, compositor: &mut Compositor, state: &mut Wallpa
     let shown = app.shown_wallpaper();
     if state.image != shown {
         state.image = shown.clone();
+        state.frost = None;
         if let Some(name) = &shown {
             if let Some(rgba) = app
                 .root()
@@ -1483,6 +1509,7 @@ fn sync_wallpaper(app: &mut App, compositor: &mut Compositor, state: &mut Wallpa
                     }
                 };
                 app.set_wallpaper(id);
+                state.frost = Some(slot_ui::frost(&rgba, OUT_W, OUT_H));
             }
         }
     }
@@ -1499,6 +1526,74 @@ fn sync_wallpaper(app: &mut App, compositor: &mut Compositor, state: &mut Wallpa
     let lit = upload(compositor, &mut state.lit, lit);
     app.set_quick_wallpaper_faces((dim, dim_size.0, dim_size.1), (lit, lit_size.0, lit_size.1));
     state.label = label;
+}
+
+/// Makes the letters' pictures as they open: each letter the first time a shelf has it, the box
+/// when its rows or columns change, and the frosted picture when what is behind the shelf does.
+fn sync_letters(
+    app: &mut App,
+    compositor: &mut Compositor,
+    state: &mut LetterSync,
+    wallpaper: &WallpaperSync,
+) {
+    let Some(letters) = app.letter_picker().map(|p| p.letters().to_vec()) else {
+        return;
+    };
+    let ground = app.shown_ground();
+    let behind = (
+        ground,
+        wallpaper
+            .image
+            .clone()
+            .filter(|_| ground == Some(Ground::Own)),
+    );
+    if state.frost_of.as_ref() != Some(&behind) {
+        let made = match ground {
+            Some(Ground::Default) => slot_ui::default_background(),
+            Some(Ground::Blur) => slot_ui::blur_background(),
+            Some(Ground::Own) | None => None,
+        }
+        .map(|rgba| slot_ui::frost(rgba, OUT_W, OUT_H));
+        let frost = match ground {
+            Some(Ground::Own) => wallpaper.frost.as_ref(),
+            _ => made.as_ref(),
+        };
+        let tex = frost.map(|f| upload_rgba(compositor, &mut state.frost, f.w, f.h, &f.rgba));
+        app.set_letter_frost(tex);
+        state.frost_of = Some(behind);
+    }
+    if state.shown == letters {
+        return;
+    }
+    for &letter in &letters {
+        state.glyphs.entry(letter).or_insert_with(|| {
+            [false, true].map(|lit| {
+                let f = letter_face(letter, lit);
+                compositor.create_texture(f.w, f.h, &f.rgba)
+            })
+        });
+    }
+    let grid = slot_ui::letter_grid(letters.len());
+    if state.panel_for != Some(grid) {
+        let face = letter_panel_face(letters.len());
+        state.panel_size = (face.w, face.h);
+        upload(compositor, &mut state.panel, face);
+        state.panel_for = Some(grid);
+    }
+    let pill = *state.pill.get_or_insert_with(|| {
+        let f = letter_pill_face();
+        (compositor.create_texture(f.w, f.h, &f.rgba), f.w, f.h)
+    });
+    let (Some(panel), (pw, ph)) = (state.panel, state.panel_size) else {
+        return;
+    };
+    app.set_letter_faces(LetterFaces {
+        glyphs: letters.iter().map(|c| state.glyphs[c]).collect(),
+        letters: letters.clone(),
+        panel: (panel, pw, ph),
+        pill,
+    });
+    state.shown = letters;
 }
 
 fn sync_quick_clock(app: &mut App, compositor: &mut Compositor, state: &mut QuickClock) {
