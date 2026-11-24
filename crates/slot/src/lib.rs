@@ -1,3 +1,4 @@
+pub mod about;
 pub mod app;
 pub mod apps;
 pub mod audio;
@@ -23,6 +24,7 @@ pub mod crash;
 pub mod crash {
     pub fn install() {}
 }
+pub mod disk;
 pub mod drc;
 pub mod emu;
 pub mod face_builder;

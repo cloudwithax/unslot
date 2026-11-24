@@ -115,14 +115,6 @@ fn names(runtimes: &[Runtime]) -> String {
     }
 }
 
-pub(crate) fn free_bytes(dir: &Path) -> Option<u64> {
-    use std::os::unix::ffi::OsStrExt;
-    let path = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
-    let mut fs: libc::statvfs = unsafe { std::mem::zeroed() };
-    (unsafe { libc::statvfs(path.as_ptr(), &mut fs) } == 0)
-        .then(|| fs.f_bavail as u64 * fs.f_frsize as u64)
-}
-
 fn fetch_list() -> mpsc::Receiver<Option<String>> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
@@ -301,7 +293,7 @@ fn looked_up(
         return Err(0);
     }
     let need: u64 = runtimes.iter().map(|r| r.size).sum::<u64>() + SPARE;
-    if let Some(free) = free_bytes(libs).filter(|&free| free < need) {
+    if let Some(free) = crate::disk::free_bytes(libs).filter(|&free| free < need) {
         return Ok(Screen::Failed {
             title: "Not enough room on the card".into(),
             line: format!(

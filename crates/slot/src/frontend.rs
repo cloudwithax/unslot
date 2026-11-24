@@ -9,14 +9,14 @@ use slot_input::{InputSource, Millis};
 use slot_power::{Platform, Power};
 use slot_store::{format_stamp, Appearance, BezelPick, Platform as Console};
 use slot_ui::{
-    badge_face, bezel_face, chip_face, chip_shadow_face, core_button_legends, date_time,
-    default_game_bezel_face, footer_ink, hint_face, icon_face, keyboard_cap_faces, keyboard_faces,
-    keyboard_text_face, link_button_legends, menu_face, mould_shadow, photo_face, quick_caret_face,
-    quick_label_face, quick_legend_faces, quick_pointer_face, rebuild_count_face,
+    about_face, badge_face, bezel_face, chip_face, chip_shadow_face, core_button_legends,
+    date_time, default_game_bezel_face, footer_ink, hint_face, icon_face, keyboard_cap_faces,
+    keyboard_faces, keyboard_text_face, link_button_legends, menu_face, mould_shadow, photo_face,
+    quick_caret_face, quick_label_face, quick_legend_faces, quick_pointer_face, rebuild_count_face,
     rebuild_title_face, set_clock_hint_face, slot_back, slot_back_light, slot_front,
     slot_front_light, socket_face, sticker_face, time_text, title_face, toast_face, value_face,
-    wallpaper_face, word_ink, BezelArt, CartFace, GbShell, Icon, KeyLayout, KeyTex, Keyboard,
-    LinkBadge, Mould, PowerChoice, QuickMenuFaces, QuickRow, QuickValue, RebuildScreen,
+    wallpaper_face, word_ink, AboutInfo, BezelArt, CartFace, GbShell, Icon, KeyLayout, KeyTex,
+    Keyboard, LinkBadge, Mould, PowerChoice, QuickMenuFaces, QuickRow, QuickValue, RebuildScreen,
     StickerFields, Toast, UndoFace, ALERT_PX, BOLT_PX, HUD_ICON_PX, HUD_INK, LEGEND,
 };
 
@@ -197,6 +197,11 @@ struct WallpaperSync {
 struct AboutFace {
     tex: Option<TexId>,
     battery: Option<u8>,
+    panel: Option<TexId>,
+    info: Option<AboutInfo>,
+    /// When the panel's readings were last taken. None while About is closed, so opening it
+    /// takes them afresh.
+    read_at: Option<Millis>,
 }
 
 #[derive(Default)]
@@ -1577,7 +1582,21 @@ fn sync_quick_palette(app: &mut App, compositor: &mut Compositor, state: &mut Qu
 
 fn sync_about(app: &mut App, compositor: &mut Compositor, state: &mut AboutFace) {
     if !matches!(app.phase(), Phase::About) {
+        state.read_at = None;
         return;
+    }
+    let now = app.now();
+    if state
+        .read_at
+        .is_none_or(|at| now.saturating_sub(at) >= crate::about::POLL_MS)
+    {
+        state.read_at = Some(now);
+        let info = crate::about::info(app);
+        if state.info.as_ref() != Some(&info) {
+            let id = upload(compositor, &mut state.panel, about_face(&info));
+            app.set_about_face(id);
+            state.info = Some(info);
+        }
     }
     let battery = app.battery().map(|b| b.percent);
     if state.tex.is_some() && state.battery == battery {

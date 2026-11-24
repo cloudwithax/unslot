@@ -710,6 +710,7 @@ pub struct App {
     states_from_menu: bool,
     menu_tap: Option<(Millis, Option<QuickRow>)>,
     sticker_face: Option<TexId>,
+    about_face: Option<TexId>,
     ground: Option<TexId>,
     blur: Option<TexId>,
     wallpaper: Option<TexId>,
@@ -1025,6 +1026,7 @@ impl App {
             states_from_menu: false,
             menu_tap: None,
             sticker_face: None,
+            about_face: None,
             ground: None,
             blur: None,
             wallpaper: None,
@@ -2329,6 +2331,10 @@ impl App {
 
     pub fn set_sticker_face(&mut self, face: TexId) {
         self.sticker_face = Some(face);
+    }
+
+    pub fn set_about_face(&mut self, face: TexId) {
+        self.about_face = Some(face);
     }
 
     pub fn set_clock_faces(&mut self, line: TexId, hint: TexId) {
@@ -9073,6 +9079,7 @@ impl App {
             Phase::About => {
                 slot_ui::draw_menu_ground(self.canvas(), self.menu_ground(), out);
                 draw_sticker(self.canvas(), self.sticker_face, out);
+                slot_ui::draw_about(self.canvas(), self.about_face, out);
                 self.draw_menu_footer(out);
                 return;
             }
