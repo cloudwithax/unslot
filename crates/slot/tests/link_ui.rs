@@ -1540,24 +1540,23 @@ fn a_wireless_adapter_cart_on_mgba_still_says_to_switch_to_gpsp() {
 }
 
 #[test]
-fn a_game_boy_cart_links_on_mgba_and_is_refused_on_gpsp() {
-    for (core, open) in [(Core::Mgba, true), (Core::Gpsp, false)] {
+fn a_game_boy_cart_has_no_link_on_any_core() {
+    // mGBA can run a pair of Game Boys inside itself, but slot never puts the worker into that
+    // mode for a Game Boy, so the screen must not offer a session that cannot run: before this
+    // it opened one on mGBA and the core swallowed the second port with nobody behind it.
+    for core in [Core::Mgba, Core::Gpsp] {
         let d = common::tmp_root_with_gb_carts(&["Pokemon Red", "Zzz"]);
         let mut app = seated_on_platform(&d, core, Platform::Gb);
         app.apply(Action::GameMenu);
-        assert_eq!(
-            app.game_menu_open(),
-            open,
-            "{core:?} answered a Game Boy cart with the wrong screen"
+        assert!(
+            !app.game_menu_open(),
+            "{core:?} answered a Game Boy cart with the link screen"
         );
         assert_ne!(
             app.toast(),
             Some(Toast::NeedsGpsp),
             "{core:?} told a Game Boy cart to switch to gpSP, which cannot run it at all"
         );
-        if open {
-            continue;
-        }
         assert_eq!(
             app.toast(),
             Some(Toast::NoLink),

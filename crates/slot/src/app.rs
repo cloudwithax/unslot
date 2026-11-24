@@ -30,10 +30,12 @@ use crate::apps::music::Music;
 use crate::apps::{Apps, Done as AppDone};
 use crate::audio::Sfx;
 use crate::bluetooth::{Bluetooth, BtBusy, BtView};
+use crate::cable::Reject;
 use crate::cast::{Cast, CastBusy, CastView};
 use crate::clock::{self, Keep};
 use crate::core_downloads::{CoreDownloads, CoresView};
 use crate::core_picker::{Chip, CorePicker, Outcome, Press};
+use crate::emu::LinkPlay;
 use crate::input::remap::{self, Remap, Scope};
 use crate::kiosk::{self, KioskMainRow, KioskPage};
 use crate::link_kind::{link_carried, link_kind, serial_option, LinkKind};
@@ -3327,6 +3329,37 @@ impl App {
         self.unplug(role);
     }
 
+    /// How a session over the link runs the two machines for this game, this end being the one
+    /// `client_id` names. Whether the game may link at all is settled when the menu opens; this
+    /// is the shape the session itself takes, for the emu thread to run.
+    pub fn link_play(&self, client_id: u16) -> LinkPlay {
+        match (self.link_player, self.platform) {
+            // mGBA runs both machines itself, and the joiner is the pair's second machine.
+            (Some(player), _) => LinkPlay::Paired { player },
+            // A Game Boy Advance core links the two consoles itself, over its own wire protocol.
+            (None, Platform::Gba) => LinkPlay::CoreLink,
+            // Every other system plays as two copies of one core: the host is player 1, on
+            // port 0, and the joiner player 2, on port 1.
+            (None, _) => LinkPlay::Lockstep {
+                player: u8::from(client_id != 0),
+            },
+        }
+    }
+
+    /// The other device runs something this one cannot play with, or the two games would not
+    /// stay together: the session ends and the screen says why.
+    pub fn netplay_refused(&mut self, fail: Reject) {
+        if !self.link_active() {
+            return;
+        }
+        let role = self
+            .link_client_id()
+            .map_or(self.last_role, LinkRow::from_client_id);
+        self.end_link();
+        self.hud.toast(refusal_toast(fail), self.now());
+        self.unplug(role);
+    }
+
     pub fn peer_ended(&mut self) {
         if !self.link_active() {
             return;
@@ -3341,6 +3374,11 @@ impl App {
 
     pub fn link_badge(&self) -> LinkBadge {
         self.hud.link()
+    }
+
+    /// Which way this game's link is drawn: a link cable, or the wireless adapter.
+    pub fn link_hardware(&self) -> LinkKind {
+        self.link_hardware
     }
 
     pub fn set_link_badge_faces(&mut self, faces: Vec<TexId>) {
@@ -10717,6 +10755,22 @@ impl App {
         if self.link_active() {
             return self.refuse();
         }
+        // The Game Boy family links inside one core, on the GBA through the cores' own link or
+        // mGBA's pair of machines and on the Game Boy through mGBA's pair, which slot has no
+        // path of its own for; every other system plays as two copies of one core stepped
+        // together, which needs a second controller and a core that can be stepped that way.
+        if self.platform != Platform::Gba {
+            if !self.platform.netplay(self.core) {
+                self.hud.toast(Toast::NoLink, self.now());
+                return;
+            }
+            // There is no link cable to plug a Super Nintendo into, so the screen shows the
+            // wireless way of it, which is the one with nothing to plug in.
+            self.link_hardware = LinkKind::Wireless;
+            self.warm_radio();
+            self.game_menu = Some(GameMenu::Pick(self.last_role));
+            return;
+        }
         if self.core == Core::Mgba {
             let wireless = self
                 .seated()
@@ -10858,16 +10912,26 @@ impl App {
     }
 
     fn link_switchable(&self, stem: &str) -> bool {
-        self.auto_link(stem).is_some_and(|(cart, auto)| {
-            serial_option(self.link_hardware.other(), auto, &cart.code, &cart.title)
-                != serial_option(self.link_hardware, auto, &cart.code, &cart.title)
-        })
+        // Only a Game Boy Advance has two ways to link: a cable, or a Wireless Adapter.
+        self.platform == Platform::Gba
+            && self.auto_link(stem).is_some_and(|(cart, auto)| {
+                serial_option(self.link_hardware.other(), auto, &cart.code, &cart.title)
+                    != serial_option(self.link_hardware, auto, &cart.code, &cart.title)
+            })
     }
 
     fn pick_link(&mut self, role: LinkRow) {
         let Some(stem) = self.seated().map(str::to_string) else {
             return;
         };
+        // A netplay session runs the core the game is already on and sets nothing on it, so
+        // there is nothing to load again: it starts as it stands.
+        if self.platform != Platform::Gba {
+            return self.start_link(
+                LinkStarter::spawn(role.role(), link_port()),
+                role.client_id(),
+            );
+        }
         let loaded = self.link_loaded.unwrap_or("auto");
         if self.core == Core::Mgba {
             let player = role.client_id() as u8;
@@ -11594,4 +11658,15 @@ fn free_stamp(ring: &StateRing, now: i64) -> String {
 fn next_minutes(value: u8, choices: &[u8], right: bool) -> u8 {
     let at = choices.iter().position(|n| *n == value).unwrap_or(0);
     choices[(at + if right { 1 } else { choices.len() - 1 }) % choices.len()]
+}
+
+/// What the screen says when a netplay session is refused or given up.
+fn refusal_toast(fail: Reject) -> Toast {
+    match fail {
+        Reject::Protocol => Toast::SlotMismatch,
+        Reject::Core => Toast::CoreMismatch,
+        Reject::Rom => Toast::GameMismatch,
+        Reject::State => Toast::GameRefused,
+        Reject::Drift => Toast::LinkDrifted,
+    }
 }
