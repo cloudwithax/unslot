@@ -28,6 +28,7 @@ mod footer;
 mod hud;
 mod icon;
 mod keyboard;
+mod letter_picker;
 mod link_art;
 mod list_page;
 mod media;
@@ -90,6 +91,12 @@ pub use keyboard::{
     draw_keyboard, draw_keyboard_legends, key_rect, keyboard_cap_faces, keyboard_faces,
     keyboard_help_columns, keyboard_help_face, keyboard_text_face, Cap, KeyLayout, KeyTex,
     Keyboard, KeyboardFaces, KeyboardTex, Shortcut, Special, Typed, KEYBOARD_HELP_TITLE,
+};
+pub use letter_picker::{
+    draw_frost, draw_letter_picker, frost, letter_face, letter_grid, letter_panel,
+    letter_panel_face, letter_pill_face, shelf_letters, LetterFaces, LetterPicker,
+    LETTERS_CLOSE_MS, LETTERS_GLIDE_MS, LETTERS_HOLD_MS, LETTERS_IDLE_MS, LETTERS_OPEN_MS,
+    LETTER_CELL_H, LETTER_CELL_W,
 };
 pub use link_art::{
     link_art, LinkArt, ADAPTER_BASE_X, ADAPTER_BASE_Y, ADAPTER_H, ADAPTER_W, ARCS, ARROW_H,

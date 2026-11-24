@@ -1,4 +1,4 @@
-use std::sync::OnceLock;
+use std::sync::{LazyLock, OnceLock};
 
 use fontdue::{Font, FontSettings};
 
@@ -14,6 +14,19 @@ pub fn label_font() -> Option<&'static Font> {
     static FONT: OnceLock<Option<Font>> = OnceLock::new();
     FONT.get_or_init(|| Font::from_bytes(LABEL_TTF, FontSettings::default()).ok())
         .as_ref()
+}
+
+/// Open Sans Light: the label font's thin cut, for the few big letters drawn on glass.
+static LIGHT: LazyLock<Option<Font>> = LazyLock::new(|| {
+    Font::from_bytes(
+        include_bytes!("../assets/light.ttf").as_slice(),
+        FontSettings::default(),
+    )
+    .ok()
+});
+
+pub fn light_font() -> Option<&'static Font> {
+    LIGHT.as_ref()
 }
 
 pub fn fit(

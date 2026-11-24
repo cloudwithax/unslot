@@ -19,11 +19,11 @@ use slot_ui::{
     draw_keyboard, draw_keyboard_legends, draw_slot_name, draw_slot_name_above, draw_sticker, ease,
     footer_ink, grown, lid_at, lid_from, lift_of, on_board, repeat_gap, shelf_cart_at, shift_down,
     BezelArt, ButtonLegend, ClockPicker, Draw, FfState, Hud, HudKind, Icon, KeyLayout, Keyboard,
-    KeyboardTex, Legend, LinkBadge, ListIcon, ListPage, ListRow, Media, Millis, Mould, PicturePage,
-    Placed, Polaroids, PowerChoice, QrPage, QuickMenu, QuickMenuFaces, QuickRow, QuickValue,
-    Refusal, Shelf, SlotChrome, Spun, TexId, TextPage, Toast, Typed, CART_W, CHIP_H, CHIP_U,
-    CHIP_V, CHIP_W, HINT_EDGE, HOP_LIFT, MOUTH_H, REPEAT_DELAY_MS, SHADOW_H, SHADOW_W, SOCKET_H,
-    SOCKET_U, SOCKET_V, SOCKET_W, TURN_PAD,
+    KeyboardTex, Legend, LetterFaces, LetterPicker, LinkBadge, ListIcon, ListPage, ListRow, Media,
+    Millis, Mould, PicturePage, Placed, Polaroids, PowerChoice, QrPage, QuickMenu, QuickMenuFaces,
+    QuickRow, QuickValue, Refusal, Shelf, SlotChrome, Spun, TexId, TextPage, Toast, Typed, CART_W,
+    CHIP_H, CHIP_U, CHIP_V, CHIP_W, HINT_EDGE, HOP_LIFT, LETTERS_HOLD_MS, MOUTH_H, REPEAT_DELAY_MS,
+    SHADOW_H, SHADOW_W, SOCKET_H, SOCKET_U, SOCKET_V, SOCKET_W, TURN_PAD,
 };
 
 use crate::apps::music::Music;
@@ -439,6 +439,14 @@ pub enum Phase {
     },
 }
 
+/// Which picture stands behind the shelf, for the letters' glass to blur.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum Ground {
+    Default,
+    Blur,
+    Own,
+}
+
 /// A page of RomM's.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum RommPage {
@@ -613,6 +621,11 @@ pub struct App {
     orphaned: Vec<TexId>,
     play_held: Option<Millis>,
     held_dir: Option<(Btn, Millis, usize)>,
+    /// The direction held along the shelf and since when: held long enough, it opens the letters.
+    letters_hold: Option<(Btn, Millis)>,
+    letters: Option<LetterPicker>,
+    letter_faces: Option<LetterFaces>,
+    letter_frost: Option<TexId>,
     refusal: Option<Refusal>,
     refused_from: Option<f32>,
     alert_face: Option<TexId>,
@@ -943,6 +956,10 @@ impl App {
             orphaned: Vec::new(),
             play_held: None,
             held_dir: None,
+            letters_hold: None,
+            letters: None,
+            letter_faces: None,
+            letter_frost: None,
             refusal: None,
             refused_from: None,
             alert_face: None,
@@ -1312,6 +1329,7 @@ impl App {
         self.shelf_platform = slot_ui::Printed::default();
         self.slot_letter = None;
         self.slot_name = SlotName::Waiting;
+        self.letters_hold = None;
     }
 
     fn track_held_dir(&mut self, action: Action) {
@@ -1385,6 +1403,7 @@ impl App {
                     direction
                 }
             }
+            Phase::Shelf if self.letters_open() => direction,
             Phase::Shelf => vertical && self.core_picker.is_none(),
             Phase::Polaroids { .. } => !vertical,
             Phase::Playing { .. } => vertical && self.in_game_menu.is_some(),
@@ -1409,6 +1428,121 @@ impl App {
         }
         self.slot_letter = Some(letter);
         self.slot_name = SlotName::Waiting;
+    }
+
+    fn letters_open(&self) -> bool {
+        self.letters.as_ref().is_some_and(|p| !p.closing())
+    }
+
+    /// The letters on the shelf, opened by holding along it, so a long shelf is a jump away.
+    /// A shelf filed under one letter has nothing to jump between.
+    fn open_letters(&mut self) {
+        let shelf = self.shelf();
+        let letters = slot_ui::shelf_letters(shelf.carts.iter().map(Cart::shelf_name));
+        if letters.len() < 2 {
+            return;
+        }
+        let lit = shelf
+            .carts
+            .get(shelf.index)
+            .map_or('#', |c| slot_store::initial(c.shelf_name()));
+        self.letters = Some(LetterPicker::open(letters, lit, self.now()));
+        // The press that opened them is still down: it neither scrolls on nor steps the letters.
+        self.shelf_mut().release_hold();
+        self.held_dir = None;
+        self.play_held = None;
+        self.cue(Sfx::Open);
+    }
+
+    fn letters_input(&mut self, action: Action) {
+        let now = self.now();
+        let Some(picker) = &mut self.letters else {
+            return;
+        };
+        picker.touch(now);
+        match action {
+            Action::GbaDown(Btn::Left) | Action::ShelfLeft => picker.step(-1, now),
+            Action::GbaDown(Btn::Right) | Action::ShelfRight => picker.step(1, now),
+            Action::GbaDown(Btn::Up) => picker.rows(-1, now),
+            Action::GbaDown(Btn::Down) => picker.rows(1, now),
+            Action::GbaDown(Btn::A) | Action::Insert => {
+                let letter = picker.lit();
+                picker.close(now);
+                self.jump_to_letter(letter);
+            }
+            Action::GbaDown(Btn::B) | Action::QuickMenu | Action::GameMenu => picker.close(now),
+            _ => {}
+        }
+    }
+
+    /// Puts the shelf on the first cart filed under `letter` while the carts are faded away,
+    /// with the letter where the system's name goes, as Up and Down do.
+    fn jump_to_letter(&mut self, letter: char) {
+        let Some(i) = self
+            .shelf()
+            .carts
+            .iter()
+            .position(|c| slot_store::initial(c.shelf_name()) == letter)
+        else {
+            return;
+        };
+        if i == self.shelf().index {
+            return;
+        }
+        self.shelf_mut().select(i);
+        if self.slot_letter != Some(letter) {
+            self.shelf_platform = slot_ui::Printed::default();
+        }
+        self.slot_letter = Some(letter);
+        self.slot_name = SlotName::Waiting;
+    }
+
+    /// Opens the letters once a direction has been held long enough, and puts them away once
+    /// left alone, closed, or the shelf is gone.
+    fn letters_timers(&mut self) {
+        let now = self.now();
+        if !self.on_shelf() {
+            self.letters_hold = None;
+            self.letters = None;
+            return;
+        }
+        if let Some((_, since)) = self.letters_hold {
+            if self.core_picker.is_some() || self.letters_open() {
+                self.letters_hold = None;
+            } else if now.saturating_sub(since) >= LETTERS_HOLD_MS {
+                self.letters_hold = None;
+                self.open_letters();
+            }
+        }
+        if self.letters.as_ref().is_some_and(|p| p.idle(now)) {
+            if let Some(picker) = &mut self.letters {
+                picker.close(now);
+            }
+            self.cue(Sfx::Back);
+        }
+        if self.letters.as_ref().is_some_and(|p| p.finished(now)) {
+            self.letters = None;
+        }
+    }
+
+    /// How far the letters have taken the shelf's place, eased, 0 with them away.
+    fn letters_level(&self) -> f32 {
+        self.letters
+            .as_ref()
+            .map_or(0.0, |p| ease(p.openness(self.now())))
+    }
+
+    pub fn letter_picker(&self) -> Option<&LetterPicker> {
+        self.letters.as_ref()
+    }
+
+    pub fn set_letter_faces(&mut self, faces: LetterFaces) {
+        self.letter_faces = Some(faces);
+    }
+
+    /// The blurred picture behind the shelf, for the letters' glass, or None with none behind it.
+    pub fn set_letter_frost(&mut self, frost: Option<TexId>) {
+        self.letter_frost = frost;
     }
 
     fn slot_name_alpha(&self) -> f32 {
@@ -2240,14 +2374,27 @@ impl App {
         slot_ui::draw_slot_title(canvas, self.shelf_title, alpha, out);
     }
 
-    fn draw_background(&self, out: &mut Vec<Draw>) {
-        let face = match &self.state.wallpaper {
+    /// Which picture is behind the shelf: the wallpaper picked, or the default one standing in
+    /// while it is not ready.
+    pub fn shown_ground(&self) -> Option<Ground> {
+        let default = self.ground.map(|_| Ground::Default);
+        match &self.state.wallpaper {
             WallpaperPick::None => None,
-            WallpaperPick::Default => self.ground,
-            WallpaperPick::Random if !self.random_drawn() => self.ground,
-            WallpaperPick::Blur => self.blur.or(self.ground),
-            WallpaperPick::File(_) | WallpaperPick::Random => self.wallpaper.or(self.ground),
-        };
+            WallpaperPick::Default => default,
+            WallpaperPick::Random if !self.random_drawn() => default,
+            WallpaperPick::Blur => self.blur.map(|_| Ground::Blur).or(default),
+            WallpaperPick::File(_) | WallpaperPick::Random => {
+                self.wallpaper.map(|_| Ground::Own).or(default)
+            }
+        }
+    }
+
+    fn draw_background(&self, out: &mut Vec<Draw>) {
+        let face = self.shown_ground().and_then(|g| match g {
+            Ground::Default => self.ground,
+            Ground::Blur => self.blur,
+            Ground::Own => self.wallpaper,
+        });
         draw_ground(self.canvas(), face, out);
         let alpha = tint_alpha(self.state.wallpaper_tint);
         if alpha > 0.0 && self.own_wallpaper_shown() {
@@ -3828,9 +3975,10 @@ impl App {
                 .count()
         };
         let (depth, spot) = match &self.phase {
-            Phase::Shelf => match &self.core_picker {
-                Some(picker) => (1, format!("{:?}", picker.seat())),
-                None => (0, self.shelf().index.to_string()),
+            Phase::Shelf => match (&self.core_picker, &self.letters) {
+                (Some(picker), _) => (1, format!("{:?}", picker.seat())),
+                (None, Some(letters)) if !letters.closing() => (1, letters.lit().to_string()),
+                (None, _) => (0, self.shelf().index.to_string()),
             },
             Phase::QuickMenu { row } => (1 + hops(*row), format!("{row:?}")),
             Phase::About => (2, String::new()),
@@ -4004,10 +4152,14 @@ impl App {
         if self.adjust(action) {
             return;
         }
-        match action {
-            Action::GbaUp(Btn::Left) => self.shelf_mut().release_left(),
-            Action::GbaUp(Btn::Right) => self.shelf_mut().release_right(),
-            _ => {}
+        if let Action::GbaUp(b @ (Btn::Left | Btn::Right)) = action {
+            if self.letters_hold.is_some_and(|(held, _)| held == b) {
+                self.letters_hold = None;
+            }
+            match b {
+                Btn::Left => self.shelf_mut().release_left(),
+                _ => self.shelf_mut().release_right(),
+            }
         }
         if self.game_menu.is_some() {
             return self.game_menu_input(action);
@@ -4044,15 +4196,21 @@ impl App {
         let now = self.now();
         match self.phase {
             Phase::Shelf => match action {
+                _ if self.letters_open() => self.letters_input(action),
                 Action::GbaDown(Btn::Start) if !self.kiosk.active && self.core_picker.is_none() => {
                     self.open_core_picker()
                 }
                 _ if self.core_picker.is_some() => self.core_picker_input(action),
                 Action::GbaDown(Btn::Up) => self.jump_letter(-1),
                 Action::GbaDown(Btn::Down) => self.jump_letter(1),
-                Action::ShelfLeft | Action::GbaDown(Btn::Left) => self.shelf_mut().hold_left(now),
-                Action::ShelfRight | Action::GbaDown(Btn::Right) => {
-                    self.shelf_mut().hold_right(now)
+                Action::ShelfLeft => self.shelf_mut().hold_left(now),
+                Action::ShelfRight => self.shelf_mut().hold_right(now),
+                Action::GbaDown(b @ (Btn::Left | Btn::Right)) => {
+                    self.letters_hold = Some((b, now));
+                    match b {
+                        Btn::Left => self.shelf_mut().hold_left(now),
+                        _ => self.shelf_mut().hold_right(now),
+                    }
                 }
                 Action::QuickMenu if self.kiosk.active => self.open_kiosk_unlock(),
                 Action::QuickMenu => self.open_quick_menu(),
@@ -7825,6 +7983,7 @@ impl App {
             }
         }
         self.take_rescan();
+        self.letters_timers();
         self.play_hold();
         self.repeat_held_dir();
         let offer = self.undo_label();
@@ -8579,7 +8738,7 @@ impl App {
                 }
             }
         }
-        if self.on_shelf() && self.core_picker.is_none() {
+        if self.on_shelf() && self.core_picker.is_none() && self.letters.is_none() {
             if let Some(carts) = self.rescanned.take() {
                 self.restock_games(carts);
             }
@@ -9048,20 +9207,42 @@ impl App {
                         draw_empty_slot(self.canvas(), self.slot_faces, out);
                     }
                     _ => {
-                        self.shelf()
-                            .draw(self.canvas(), self.shelf_shake(), self.slot_faces, out);
+                        // The carts fade into the frosted wallpaper as the letters come up.
+                        let letters = self.letters_level();
+                        let shown = 1.0 - letters;
+                        if shown > 0.0 {
+                            self.shelf().draw_row(
+                                self.canvas(),
+                                None,
+                                self.shelf_shake(),
+                                0.0,
+                                shown,
+                                out,
+                            );
+                        }
+                        slot_ui::draw_frost(self.canvas(), self.letter_frost, letters, out);
+                        draw_empty_slot(self.canvas(), self.slot_faces, out);
                         draw_slot_name(
                             self.canvas(),
                             self.shelf_platform,
-                            self.slot_name_alpha(),
+                            self.slot_name_alpha() * shown,
                             out,
                         );
                         slot_ui::draw_slot_title(
                             self.canvas(),
                             self.shelf_title,
-                            self.title_alpha(),
+                            self.title_alpha() * shown,
                             out,
                         );
+                        if let (Some(picker), Some(faces)) = (&self.letters, &self.letter_faces) {
+                            slot_ui::draw_letter_picker(
+                                self.canvas(),
+                                picker,
+                                faces,
+                                self.now(),
+                                out,
+                            );
+                        }
                     }
                 }
                 draw_footer(
@@ -10115,6 +10296,8 @@ impl App {
         }
         self.close_game_menu();
         self.core_picker = None;
+        self.letters = None;
+        self.letters_hold = None;
         if matches!(self.phase, Phase::Doze { .. }) {
             return;
         }
