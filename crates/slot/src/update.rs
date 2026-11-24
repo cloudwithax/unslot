@@ -128,8 +128,17 @@ pub enum Stage {
     /// A later release, by its version.
     Available(String),
     Downloading(String, u8),
+    /// All of it is in, and is being checked and put where BaseOS looks for it.
+    Verifying(String),
     /// Downloaded and where BaseOS will find it at the next start.
     Ready(String),
+}
+
+impl Stage {
+    /// Whether a download is under way, from its first byte until it is ready or has failed.
+    pub fn fetching(&self) -> bool {
+        matches!(self, Stage::Downloading(..) | Stage::Verifying(_))
+    }
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
@@ -327,14 +336,31 @@ fn work(
                     }
                 });
                 let size = f.asset.size.max(1);
+                let mut most = 0;
                 let fetched = backend.fetch(&f.asset.url, &f.sha256, &dest, &mut |bytes| {
-                    let pct = (bytes.saturating_mul(100) / size).min(99) as u8;
+                    // A file moved into place or started again reads as fewer bytes; the
+                    // download has not gone back.
+                    most = most.max(bytes);
+                    let stage = match most >= size {
+                        true => Stage::Verifying(version.clone()),
+                        false => Stage::Downloading(
+                            version.clone(),
+                            (most.saturating_mul(100) / size) as u8,
+                        ),
+                    };
                     set(&mut |v| {
                         if let Some(t) = v.track_mut(part) {
-                            t.stage = Stage::Downloading(version.clone(), pct);
+                            t.stage = stage.clone();
                         }
                     });
                 });
+                if fetched.is_ok() {
+                    set(&mut |v| {
+                        if let Some(t) = v.track_mut(part) {
+                            t.stage = Stage::Verifying(version.clone());
+                        }
+                    });
+                }
                 // A pack is only kept if unslot signed it, as the launcher will not install it else.
                 let fetched = fetched.and_then(|()| match part {
                     Part::Unslot => crate::pak::check_file(&dest, &backend.release_key())
@@ -563,7 +589,9 @@ mod device {
                 if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
                     break status;
                 }
-                progress(std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0));
+                // Checked, the script moves the `.part` to `dest`, then syncs the card.
+                let landed = std::fs::metadata(&part).or_else(|_| std::fs::metadata(dest));
+                progress(landed.map_or(0, |m| m.len()));
                 std::thread::sleep(Duration::from_millis(250));
             };
             let mut stderr = Vec::new();
@@ -695,6 +723,80 @@ mod tests {
                 .is_some_and(|b| matches!(b.stage, Stage::Ready(_)))
         });
         assert!(d.path().join("baseos-rg35xxsp-1.5.0.bosupd").exists());
+    }
+
+    /// The pretend releases, coming in as the test says: each count of bytes is reported, then
+    /// the test is told and the next waits for its go.
+    struct Stepped {
+        bytes: Vec<u64>,
+        told: Sender<()>,
+        go: Receiver<()>,
+    }
+
+    impl UpdateBackend for Stepped {
+        fn get(&mut self, url: &str) -> Result<String, String> {
+            SimUpdates.get(url)
+        }
+
+        fn fetch(
+            &mut self,
+            url: &str,
+            sha256: &str,
+            dest: &Path,
+            progress: &mut dyn FnMut(u64),
+        ) -> Result<(), String> {
+            for &n in &self.bytes {
+                progress(n);
+                let _ = self.told.send(());
+                let _ = self.go.recv();
+            }
+            SimUpdates.fetch(url, sha256, dest, &mut |_| {})
+        }
+
+        fn release_key(&self) -> [u8; 32] {
+            SimUpdates.release_key()
+        }
+    }
+
+    #[test]
+    fn a_download_only_counts_up_then_is_verified_before_it_is_ready() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("System")).unwrap();
+        std::fs::write(d.path().join(VERSION_FILE), "v2.0.0\n").unwrap();
+        let (told, heard) = channel();
+        let (go, wait) = channel();
+        // A quarter, three quarters, the `.part` gone as it is moved into place, a retry
+        // starting over, then the whole 4096 of it.
+        let bytes = vec![1024, 3072, 0, 2048, 4096];
+        let backend = Stepped {
+            bytes: bytes.clone(),
+            told,
+            go: wait,
+        };
+        let u = Updates::spawn(Box::new(backend), d.path(), None);
+        u.check();
+        settle(&u, |v| matches!(v.unslot.stage, Stage::Available(_)));
+        u.download(Part::Unslot);
+        let v = SimUpdates::UNSLOT.to_string();
+        let mut seen = Vec::new();
+        for _ in &bytes {
+            heard.recv().unwrap();
+            seen.push(u.view().unslot.stage);
+            go.send(()).unwrap();
+        }
+        assert_eq!(
+            seen,
+            [
+                Stage::Downloading(v.clone(), 25),
+                Stage::Downloading(v.clone(), 75),
+                Stage::Downloading(v.clone(), 75),
+                Stage::Downloading(v.clone(), 75),
+                Stage::Verifying(v.clone()),
+            ]
+        );
+        let done = settle(&u, |v| matches!(v.unslot.stage, Stage::Ready(_)));
+        assert_eq!(done.unslot.stage, Stage::Ready(v));
+        assert!(seen.iter().all(Stage::fetching) && !done.unslot.stage.fetching());
     }
 
     /// The pretend releases, held to unslot's own key, which did not sign them.

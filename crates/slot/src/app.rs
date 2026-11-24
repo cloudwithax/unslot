@@ -21,9 +21,9 @@ use slot_ui::{
     BezelArt, ButtonLegend, ClockPicker, Draw, FfState, Hud, HudKind, Icon, KeyLayout, Keyboard,
     KeyboardTex, Legend, LinkBadge, ListIcon, ListPage, ListRow, Media, Millis, Mould, PicturePage,
     Placed, Polaroids, PowerChoice, QrPage, QuickMenu, QuickMenuFaces, QuickRow, QuickValue,
-    Refusal, Shelf, SlotChrome, TexId, TextPage, Toast, Typed, CART_W, CHIP_H, CHIP_U, CHIP_V,
-    CHIP_W, HINT_EDGE, HOP_LIFT, MOUTH_H, REPEAT_DELAY_MS, SHADOW_H, SHADOW_W, SOCKET_H, SOCKET_U,
-    SOCKET_V, SOCKET_W, TURN_PAD,
+    Refusal, Shelf, SlotChrome, Spun, TexId, TextPage, Toast, Typed, CART_W, CHIP_H, CHIP_U,
+    CHIP_V, CHIP_W, HINT_EDGE, HOP_LIFT, MOUTH_H, REPEAT_DELAY_MS, SHADOW_H, SHADOW_W, SOCKET_H,
+    SOCKET_U, SOCKET_V, SOCKET_W, TURN_PAD,
 };
 
 use crate::apps::music::Music;
@@ -617,6 +617,9 @@ pub struct App {
     refused_from: Option<f32>,
     alert_face: Option<TexId>,
     shutdown_faces: Vec<(TexId, u32, u32)>,
+    /// The disc and the cut-open shell of the highlighted cart, by its stem, for a medium whose
+    /// disc turns inside a still shell.
+    spin_faces: Option<(String, TexId, TexId)>,
     core_picker: Option<CorePicker>,
     core_board_face: Option<TexId>,
     core_interior_face: Option<TexId>,
@@ -944,6 +947,7 @@ impl App {
             refused_from: None,
             alert_face: None,
             shutdown_faces: Vec::new(),
+            spin_faces: None,
             core_picker: None,
             core_board_face: None,
             core_interior_face: None,
@@ -5406,7 +5410,7 @@ impl App {
                     Some(Stage::Available(_)) => self.with_updates(|u| u.download(part)),
                     // BaseOS puts what was downloaded in as the device starts again.
                     Some(Stage::Ready(_)) => self.begin_restart(),
-                    Some(Stage::Checking | Stage::Downloading(..)) => {}
+                    Some(Stage::Checking | Stage::Downloading(..) | Stage::Verifying(_)) => {}
                     _ => self.with_updates(Updates::check),
                 }
                 cursor
@@ -5430,6 +5434,8 @@ impl App {
             Stage::UpToDate => "Up to date".into(),
             Stage::Available(version) => format!("{version} available"),
             Stage::Downloading(_, pct) => format!("{pct}%"),
+            // The throbber beside it says it is still going (see `draw_update_throbber`).
+            Stage::Verifying(_) => "Verifying".into(),
             Stage::Ready(_) => "Ready to install".into(),
         };
         let parts = v.parts();
@@ -5447,14 +5453,15 @@ impl App {
             .iter()
             .filter_map(|p| v.track(*p).map(|t| (*p, &t.stage)))
             .collect();
-        let downloading = stages.iter().find_map(|(p, s)| match s {
+        let fetching = stages.iter().find_map(|(p, s)| match s {
             Stage::Downloading(version, _) => {
                 Some(format!("Downloading {} {version}...", p.name()))
             }
+            Stage::Verifying(version) => Some(format!("Verifying {} {version}...", p.name())),
             _ => None,
         });
         let status = match () {
-            _ if downloading.is_some() => downloading.unwrap_or_default(),
+            _ if fetching.is_some() => fetching.unwrap_or_default(),
             _ if v.error.is_some() => v.error.clone().unwrap_or_default(),
             _ if stages.iter().any(|(_, s)| matches!(s, Stage::Ready(_))) => {
                 "Installs when the device restarts. Keep the power connected".into()
@@ -5480,7 +5487,7 @@ impl App {
             .and_then(|p| v.track(*p));
         let mut legends = vec![back_legend()];
         match picked.map(|t| &t.stage) {
-            Some(Stage::Checking | Stage::Downloading(..)) => {}
+            Some(Stage::Checking | Stage::Downloading(..) | Stage::Verifying(_)) => {}
             Some(Stage::Available(version)) => {
                 legends.push(Legend::new(ButtonLegend::Y, "Check Again"));
                 legends.push(Legend::new(ButtonLegend::A, &format!("Download {version}")));
@@ -7832,7 +7839,9 @@ impl App {
             video: self.apps.as_ref().is_some_and(|apps| matches!(apps.screen(), Some(crate::apps::Screen::Video(v)) if v.error.is_none() && !v.paused() && !v.ended())),
             music: self.music.as_ref().is_some_and(Music::is_playing),
             casting: self.cast_view.casting.is_some(),
-            downloading: matches!(self.updates_view.unslot.stage, Stage::Downloading(..))
+            downloading: [Part::Unslot, Part::BaseOs]
+                .into_iter()
+                .any(|p| self.updates_view.track(p).is_some_and(|t| t.stage.fetching()))
                 || self.cores_view.downloading.is_some()
                 || !self.cores_view.queued.is_empty(),
         };
@@ -8872,8 +8881,8 @@ impl App {
         self.refusal.is_some_and(|r| r.active(now))
     }
 
-    /// When into the insert its core may start: at once, but for a disc, once it has spun and
-    /// the screen has gone black.
+    /// When into the insert its core may start: at once, but for a disc or a UMD, once it has
+    /// spun and the screen has gone black.
     fn spawn_at(&self) -> f32 {
         let Phase::Inserting {
             cart,
@@ -8884,7 +8893,7 @@ impl App {
             return 0.0;
         };
         match self.shelf().find(cart) {
-            Some((c, _, _)) if Media::of(c.platform) == Some(Media::Disc) => {
+            Some((c, _, _)) if Media::of(c.platform).is_some_and(Media::spins) => {
                 INSERT_S + SPIN_S + DARK_S
             }
             _ => 0.0,
@@ -9377,14 +9386,38 @@ impl App {
         slot_ui::draw_menu_ground(self.canvas(), self.menu_ground(), out);
         if let Some((tex, w, h)) = self.page_face {
             let canvas = self.canvas();
+            let at = (
+                canvas.centred(w as f32).round(),
+                ((canvas.h - h as f32) / 2.0).floor(),
+            );
             out.push(Draw::Tex {
-                x: canvas.centred(w as f32).round(),
-                y: ((canvas.h - h as f32) / 2.0).floor(),
+                x: at.0,
+                y: at.1,
                 w: w as f32,
                 h: h as f32,
                 tex,
                 alpha: 1.0,
             });
+            if let Phase::Updates { cursor } = self.phase {
+                self.draw_update_throbber(at, cursor, out);
+            }
+        }
+    }
+
+    /// The throbber on the row of a download being verified, which has no count to show.
+    fn draw_update_throbber(&self, page: (f32, f32), cursor: usize, out: &mut Vec<Draw>) {
+        let v = &self.updates_view;
+        let rows = || {
+            [Part::Unslot, Part::BaseOs]
+                .into_iter()
+                .filter_map(|p| v.track(p))
+        };
+        let n = rows().count();
+        for (row, t) in rows().enumerate() {
+            if let Stage::Verifying(_) = t.stage {
+                let cursor = cursor.min(n - 1);
+                slot_ui::draw_row_throbber(page, (n, cursor, row), self.now(), out);
+            }
         }
     }
 
@@ -9465,6 +9498,7 @@ impl App {
             scale,
             seat: 1.0,
             turn: 0.0,
+            spun: None,
             alert: None,
             dim: 0.0,
             screen: 0.0,
@@ -9530,6 +9564,15 @@ impl App {
         };
         let alpha = self.alert_alpha();
         let (rest, scale) = self.shelf().selected_at(self.canvas());
+        let at = Media::of(cart.platform).and_then(slot_ui::spin_at);
+        let spun = match (&self.spin_faces, at) {
+            (Some((built, disc, shell)), Some(at)) if built == stem => Some(Spun {
+                disc: *disc,
+                shell: *shell,
+                at,
+            }),
+            _ => None,
+        };
         SlotChrome {
             cart,
             face,
@@ -9537,7 +9580,12 @@ impl App {
             rest,
             scale,
             seat: self.seat(),
-            turn: self.disc_turn(),
+            // A caddy whose disc has not been cut out of it stays still rather than spin whole.
+            turn: match at.is_some() && spun.is_none() {
+                true => 0.0,
+                false => self.disc_turn(),
+            },
+            spun,
             alert: self.alert_face.filter(|_| alpha > 0.0).map(|t| (t, alpha)),
             dim,
             screen: self.screen,
@@ -9587,6 +9635,12 @@ impl App {
         self.core_board_face = Some(board);
         self.core_lid_face = Some(lid);
         self.core_faces_stem = self.selected_stem().map(str::to_string);
+    }
+
+    /// The disc and cut-open shell `stem`'s face was split into, which turn and stay still as
+    /// it spins up in the slot.
+    pub fn set_spin_faces(&mut self, stem: String, disc: TexId, shell: TexId) {
+        self.spin_faces = Some((stem, disc, shell));
     }
 
     pub fn set_core_part_faces(
