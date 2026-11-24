@@ -47,6 +47,21 @@ impl ButtonMask {
 /// -0x8000..=0x7fff with up and left negative.
 pub type Sticks = [i16; 4];
 
+/// The most of a machine's RAM a netplay desync check reads: every system's that netplay runs,
+/// and no more than a check can afford to walk each frame it is made on.
+const SUM_BYTES: usize = 2 << 20;
+
+/// A sum of `bytes` for a netplay pair to compare, which only ever meets another of its own:
+/// FNV-1a, folded to 32 bits, with no claim to being a hash worth keeping.
+fn sum(bytes: &[u8]) -> u32 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for b in bytes {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    (h ^ (h >> 32)) as u32
+}
+
 /// A setting a core declares, for the player to change from the core options page.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CoreOption {
@@ -195,6 +210,26 @@ pub trait RetroCore: Send {
     fn start_link(&mut self, _client_id: u16) {}
     fn pump_link(&mut self) {}
     fn stop_link(&mut self) {}
+    /// The core's own name and version, as its `retro_get_system_info` gives them, for a netplay
+    /// peer to check it is running the same core. Empty where the core does not run here.
+    fn core_id(&self) -> (String, String) {
+        (String::new(), String::new())
+    }
+    /// Sets the core's second port up for a pad, for the netplay session that gives it to the
+    /// other device. Cores that read only port 0 are unaffected by it.
+    fn use_second_port(&mut self) {}
+    /// A sum of the machine's RAM, for a netplay peer to compare: two machines stepped over the
+    /// same frames from the same state have the same memory, and one that has drifted apart does
+    /// not. None for a core that exposes no system RAM.
+    fn ram_sum(&mut self) -> Option<u32> {
+        let (data, len) = self.memory_region(crate::ffi::MEMORY_SYSTEM_RAM)?;
+        let len = len.min(SUM_BYTES);
+        if data.is_null() || len == 0 {
+            return None;
+        }
+        // The core's own memory, which outlives this call.
+        Some(sum(unsafe { std::slice::from_raw_parts(data, len) }))
+    }
     /// The core's libretro memory map (descriptors, count) for RetroAchievements; null if none.
     fn memory_map(&self) -> (*const std::ffi::c_void, u32) {
         (std::ptr::null(), 0)

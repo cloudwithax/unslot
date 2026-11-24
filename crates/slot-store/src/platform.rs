@@ -117,8 +117,12 @@ pub struct Spec {
     pub turbo: bool,
     /// Whether its save states are small enough to keep a rewind buffer of.
     pub rewind: bool,
-    /// Whether two of it can play over the wireless link.
+    /// Whether two of it can play over the wireless link, in its own core's link mode.
     pub link: bool,
+    /// Whether two of it can play over the wireless link as two machines stepped together,
+    /// one pad each: the system has to give the second player something to hold, and its core
+    /// has to run the whole machine off the buttons it is given (see `Core::netplay`).
+    pub netplay: bool,
     /// The files its core will not start without, in the BIOS folder.
     pub bios: &'static [&'static str],
 }
@@ -147,6 +151,7 @@ const CONSOLE: Spec = Spec {
     turbo: true,
     rewind: true,
     link: false,
+    netplay: false,
     bios: &[],
 };
 
@@ -207,6 +212,7 @@ const SPECS: [Spec; Platform::COUNT] = [
         dir: "NES",
         extensions: &["nes", "unf", "unif"],
         cores: &[Core::Fceumm, Core::Nestopia, Core::Quicknes],
+        netplay: true,
         ..CONSOLE
     },
     Spec {
@@ -222,6 +228,7 @@ const SPECS: [Spec; Platform::COUNT] = [
         ],
         shoulders: true,
         turbo: false,
+        netplay: true,
         ..CONSOLE
     },
     Spec {
@@ -231,6 +238,7 @@ const SPECS: [Spec; Platform::COUNT] = [
         cores: &[Core::GenesisPlusGx, Core::Picodrive, Core::Clownmdemu],
         shoulders: true,
         turbo: false,
+        netplay: true,
         ..CONSOLE
     },
     Spec {
@@ -238,6 +246,7 @@ const SPECS: [Spec; Platform::COUNT] = [
         dir: "SMS",
         extensions: &["sms"],
         cores: &[Core::GenesisPlusGx, Core::Gearsystem, Core::Picodrive, Core::Smsplus],
+        netplay: true,
         ..CONSOLE
     },
     Spec {
@@ -245,6 +254,7 @@ const SPECS: [Spec; Platform::COUNT] = [
         dir: "GG",
         extensions: &["gg"],
         cores: &[Core::GenesisPlusGx, Core::Picodrive, Core::Smsplus],
+        netplay: true,
         ..HANDHELD
     },
     Spec {
@@ -252,6 +262,7 @@ const SPECS: [Spec; Platform::COUNT] = [
         dir: "PCE",
         extensions: &["pce"],
         cores: &[Core::MednafenPceFast, Core::MednafenPce, Core::Geargrafx],
+        netplay: true,
         ..CONSOLE
     },
     Spec {
@@ -288,6 +299,7 @@ const SPECS: [Spec; Platform::COUNT] = [
         triggers: true,
         turbo: false,
         rewind: false,
+        netplay: true,
         ..CONSOLE
     },    Spec {
         name: "Arcade",
@@ -305,6 +317,7 @@ const SPECS: [Spec; Platform::COUNT] = [
         shoulders: true,
         turbo: false,
         rewind: false,
+        netplay: true,
         ..CONSOLE
     },
     Spec {
@@ -316,6 +329,7 @@ const SPECS: [Spec; Platform::COUNT] = [
         shoulders: true,
         turbo: false,
         rewind: false,
+        netplay: true,
         ..CONSOLE
     },
     Spec {
@@ -327,6 +341,7 @@ const SPECS: [Spec; Platform::COUNT] = [
         shoulders: true,
         turbo: false,
         rewind: false,
+        netplay: true,
         ..CONSOLE
     },
     Spec {
@@ -338,6 +353,7 @@ const SPECS: [Spec; Platform::COUNT] = [
         shoulders: true,
         turbo: false,
         rewind: false,
+        netplay: true,
         ..CONSOLE
     },
     Spec {
@@ -348,6 +364,7 @@ const SPECS: [Spec; Platform::COUNT] = [
         cores: &[Core::Fbneo, Core::Mame2003Plus, Core::Fbalpha2012Neogeo],
         turbo: false,
         rewind: false,
+        netplay: true,
         bios: &["fbneo/neogeo.zip|neogeo.zip|@neogeo.zip"],
         ..CONSOLE
     },
@@ -358,6 +375,7 @@ const SPECS: [Spec; Platform::COUNT] = [
         cores: &[Core::Neocd],
         turbo: false,
         rewind: false,
+        netplay: true,
         bios: &["neocd/neocd_f.rom|neocd/neocd_sf.rom|neocd/neocd_t.rom|neocd/neocd_st.rom|neocd/neocd_z.rom|neocd/neocd_sz.rom|neocd/front-sp1.bin|neocd/top-sp1.bin|neocd/neocd.bin|neocd/uni-bioscd.rom",
             "neocd/ng-lo.rom|neocd/000-lo.lo",
         ],
@@ -369,6 +387,7 @@ const SPECS: [Spec; Platform::COUNT] = [
         dir: "FDS",
         extensions: &["fds"],
         cores: &[Core::Fceumm, Core::Nestopia],
+        netplay: true,
         bios: &["disksys.rom"],
         ..CONSOLE
     },
@@ -413,6 +432,7 @@ const SPECS: [Spec; Platform::COUNT] = [
         cores: &[Core::Picodrive],
         shoulders: true,
         turbo: false,
+        netplay: true,
         ..CONSOLE
     },
     Spec {
@@ -423,6 +443,7 @@ const SPECS: [Spec; Platform::COUNT] = [
         shoulders: true,
         turbo: false,
         rewind: false,
+        netplay: true,
         bios: &["bios_CD_U.bin|bios_CD_E.bin|bios_CD_J.bin"],
         ..CONSOLE
     },
@@ -431,6 +452,7 @@ const SPECS: [Spec; Platform::COUNT] = [
         dir: "SG1000",
         extensions: &["sg"],
         cores: &[Core::GenesisPlusGx, Core::Gearsystem],
+        netplay: true,
         ..CONSOLE
     },
     Spec {
@@ -450,6 +472,7 @@ const SPECS: [Spec; Platform::COUNT] = [
         extensions: &["cue", "ccd", "chd", "toc", "m3u"],
         cores: &[Core::MednafenPceFast, Core::MednafenPce, Core::Geargrafx],
         rewind: false,
+        netplay: true,
         bios: &["syscard3.pce"],
         ..CONSOLE
     },
@@ -458,6 +481,7 @@ const SPECS: [Spec; Platform::COUNT] = [
         dir: "SGFX",
         extensions: &["sgx", "pce", "cue", "ccd", "chd"],
         cores: &[Core::MednafenSupergrafx, Core::Geargrafx],
+        netplay: true,
         ..CONSOLE
     },
     Spec {
@@ -476,6 +500,7 @@ const SPECS: [Spec; Platform::COUNT] = [
         dir: "A2600",
         extensions: &["a26", "bin"],
         cores: &[Core::Stella2014, Core::Stella],
+        netplay: true,
         ..CONSOLE
     },
     Spec {
@@ -485,6 +510,7 @@ const SPECS: [Spec; Platform::COUNT] = [
         cores: &[Core::A5200, Core::Atari800],
         shoulders: true,
         turbo: false,
+        netplay: true,
         bios: &["5200.rom"],
         ..CONSOLE
     },
@@ -493,6 +519,7 @@ const SPECS: [Spec; Platform::COUNT] = [
         dir: "A7800",
         extensions: &["a78", "bin", "cdf"],
         cores: &[Core::Prosystem],
+        netplay: true,
         ..CONSOLE
     },
     Spec {
@@ -522,6 +549,7 @@ const SPECS: [Spec; Platform::COUNT] = [
         cores: &[Core::Gearcoleco, Core::Bluemsx],
         shoulders: true,
         turbo: false,
+        netplay: true,
         bios: &["colecovision.rom"],
         ..CONSOLE
     },
@@ -532,6 +560,7 @@ const SPECS: [Spec; Platform::COUNT] = [
         cores: &[Core::Freeintv],
         shoulders: true,
         turbo: false,
+        netplay: true,
         bios: &["exec.bin", "grom.bin"],
         ..CONSOLE
     },
@@ -548,6 +577,7 @@ const SPECS: [Spec; Platform::COUNT] = [
         dir: "ODYSSEY",
         extensions: &["bin"],
         cores: &[Core::O2em],
+        netplay: true,
         bios: &["o2rom.bin"],
         ..CONSOLE
     },
@@ -580,6 +610,7 @@ const SPECS: [Spec; Platform::COUNT] = [
         dir: "MSX",
         extensions: &["rom", "mx1", "mx2", "dsk", "cas"],
         cores: &[Core::Fmsx, Core::Bluemsx],
+        netplay: true,
         bios: &["MSX.ROM", "MSX2.ROM", "MSX2EXT.ROM"],
         shoulders: true,
         turbo: false,
@@ -843,6 +874,14 @@ impl Platform {
         self.extensions()
             .iter()
             .any(|k| ext.eq_ignore_ascii_case(k))
+    }
+
+    /// Whether two of these can play over the wireless link on `core`, as two machines stepped
+    /// together with one pad each. Both sides have to agree: the system needs a second
+    /// controller to give the joiner, and the core has to be one that can be stepped in lockstep
+    /// (see `Core::netplay`).
+    pub fn netplay(self, core: Core) -> bool {
+        self.spec().netplay && core.netplay()
     }
 }
 
