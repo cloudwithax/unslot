@@ -12,6 +12,7 @@ pub mod card_log;
 pub mod cart_faces;
 pub mod cast;
 pub mod cheevos;
+pub mod clock;
 pub mod core;
 pub mod core_downloads;
 pub mod core_picker;

@@ -31,6 +31,7 @@ use crate::apps::{Apps, Done as AppDone};
 use crate::audio::Sfx;
 use crate::bluetooth::{Bluetooth, BtBusy, BtView};
 use crate::cast::{Cast, CastBusy, CastView};
+use crate::clock::{self, Keep};
 use crate::core_downloads::{CoreDownloads, CoresView};
 use crate::core_picker::{Chip, CorePicker, Outcome, Press};
 use crate::input::remap::{self, Remap, Scope};
@@ -125,8 +126,6 @@ const FACES_WAIT_MS: Millis = 1500;
 
 const ALERT_HOLD: f32 = 0.45;
 const ALERT_GONE: f32 = 0.9;
-
-const CLOCK_FLOOR: i64 = 1_577_836_800;
 
 pub enum PendingUndo {
     Save {
@@ -736,6 +735,8 @@ pub struct App {
     panel: (u32, u32),
     game_ready: bool,
     clock: f64,
+    /// The card's memory of the time, so a flat battery does not take the clock with it.
+    clock_keep: Keep,
     power: Option<Power>,
     idle: crate::idle::IdleTimer,
     dozed_at: Millis,
@@ -1047,6 +1048,7 @@ impl App {
             panel: (0, 0),
             game_ready: false,
             clock: 0.0,
+            clock_keep: Keep::unknown(),
             power: None,
             dozed_at: 0,
             art_asleep: false,
@@ -1141,6 +1143,7 @@ impl App {
         app.root = Some(root.to_path_buf());
         app.loading = loading;
         app.state = read_slot_state(root);
+        app.clock_keep = Keep::load(root);
         app.hostname = crate::baseos::configured_hostname(root);
         let wifi = Wifi::for_card(root);
         if app.state.wifi {
@@ -1182,7 +1185,9 @@ impl App {
         } else if !app.shelves[RECENTS_AT].1.carts.is_empty() {
             app.shelf_at = RECENTS_AT;
         }
-        if app.state.clock_set {
+        // A card that knows the time never asks for it, even if the player never confirmed it:
+        // the mark is only there when some run knew the clock, and this boot puts it back.
+        if app.state.clock_set || app.clock_keep.mark().is_some() {
             app.start();
         } else {
             app.phase = clock_screen(system_secs(), 0, false);
@@ -1476,6 +1481,9 @@ impl App {
         let utc = self.utc_secs() + moved;
         if let Some(power) = &mut self.power {
             power.set_clock(utc);
+        }
+        if let Some(root) = self.root.clone() {
+            self.clock_keep.sure(&root, utc);
         }
         self.state.utc_offset_min = offset as i16;
         self.state.clock_set = true;
@@ -3203,8 +3211,9 @@ impl App {
         power.set_backlight(self.state.brightness);
         self.headphones = power.headphones();
         self.hud.set_headphones(self.headphones);
+        self.restore_clock(&mut power);
         let secs = power.now();
-        if matches!(self.phase, Phase::SetClock { .. }) || secs < CLOCK_FLOOR {
+        if matches!(self.phase, Phase::SetClock { .. }) || secs < clock::CLOCK_FLOOR {
             self.phase = clock_screen(secs, 0, false);
         }
         self.copy_card_log(&power);
@@ -3212,6 +3221,24 @@ impl App {
         self.battery_at = self.now();
         self.charge_at = self.now();
         self.last_led = None;
+    }
+
+    /// Puts the clock back to the last time the card was sure of when the kernel came up without
+    /// one, as it does after a battery has been flat. The time put back is behind by however long
+    /// the handheld lay dead, so it is corrected from the network once the Wi-Fi is up.
+    fn restore_clock(&mut self, power: &mut Power) {
+        let Some(root) = self.root.as_deref() else {
+            return;
+        };
+        let Some(secs) = self.clock_keep.restore(root, power) else {
+            return;
+        };
+        eprintln!("slot: clock: put back to {secs}, the last time the card knew");
+    }
+
+    /// Where a correction may come from. Tests hand this a time rather than reach the network.
+    pub fn set_net_time(&mut self, source: Box<dyn clock::NetTime>) {
+        self.clock_keep.set_net_time(source);
     }
 
     fn copy_card_log(&self, power: &Power) {
@@ -3378,6 +3405,7 @@ impl App {
     }
 
     pub fn restart(&mut self) {
+        self.save_clock();
         self.settle_saves();
         if let Some(power) = &mut self.power {
             power.restart();
@@ -3386,6 +3414,7 @@ impl App {
 
     /// Settles the saves before slot exits, for whatever started it to start it again.
     pub fn reload(&mut self) {
+        self.save_clock();
         self.settle_saves();
     }
 
@@ -3399,6 +3428,7 @@ impl App {
         self.finish_play_session();
         self.remember_shelf();
         self.flush_resume();
+        self.save_clock();
         self.settle_saves();
     }
 
@@ -3761,6 +3791,7 @@ impl App {
     }
 
     pub fn poweroff(&mut self) {
+        self.save_clock();
         self.settle_saves();
         if let Some(power) = &mut self.power {
             power.poweroff();
@@ -5637,6 +5668,33 @@ impl App {
                 watching || matches!(self.phase, Phase::Playing { .. } | Phase::Inserting { .. }),
             );
         }
+    }
+
+    /// Writes the time down every so often, and corrects a clock that was only put back at boot
+    /// once there is Wi-Fi to take the real time from.
+    fn tend_clock(&mut self) {
+        let now = self.now();
+        let online = self.wifi_view.connected.is_some();
+        let Some(root) = self.root.as_deref() else {
+            return;
+        };
+        let Some(power) = self.power.as_mut() else {
+            return;
+        };
+        self.clock_keep.tick(root, power, now, online);
+    }
+
+    /// Writes the time down before slot stops being written to for a while, so a handheld that
+    /// goes flat on the shelf loses the last few minutes of the clock rather than all of it.
+    fn save_clock(&mut self) {
+        let now = self.now();
+        let Some(root) = self.root.as_deref() else {
+            return;
+        };
+        let Some(secs) = self.power.as_ref().map(Power::now) else {
+            return;
+        };
+        self.clock_keep.save(root, secs, now);
     }
 
     fn open_upload(&mut self) {
@@ -7600,6 +7658,7 @@ impl App {
             self.cores_view = cores.view();
         }
         self.check_online();
+        self.tend_clock();
         self.take_uploads();
         self.tend_music();
         if let Some(scraper) = &self.scraper {
@@ -9998,6 +10057,7 @@ impl App {
         if matches!(self.phase, Phase::Doze { .. }) {
             return;
         }
+        self.save_clock();
         self.state_writer.flush();
         self.finish_play_session();
         self.flush_resume();
