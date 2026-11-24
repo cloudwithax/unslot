@@ -5373,7 +5373,7 @@ impl App {
                     Some(Stage::Available(_)) => self.with_updates(|u| u.download(part)),
                     // BaseOS puts what was downloaded in as the device starts again.
                     Some(Stage::Ready(_)) => self.begin_restart(),
-                    Some(Stage::Checking | Stage::Downloading(..)) => {}
+                    Some(Stage::Checking | Stage::Downloading(..) | Stage::Verifying(_)) => {}
                     _ => self.with_updates(Updates::check),
                 }
                 cursor
@@ -5397,6 +5397,8 @@ impl App {
             Stage::UpToDate => "Up to date".into(),
             Stage::Available(version) => format!("{version} available"),
             Stage::Downloading(_, pct) => format!("{pct}%"),
+            // The throbber beside it says it is still going (see `draw_update_throbber`).
+            Stage::Verifying(_) => "Verifying".into(),
             Stage::Ready(_) => "Ready to install".into(),
         };
         let parts = v.parts();
@@ -5414,14 +5416,15 @@ impl App {
             .iter()
             .filter_map(|p| v.track(*p).map(|t| (*p, &t.stage)))
             .collect();
-        let downloading = stages.iter().find_map(|(p, s)| match s {
+        let fetching = stages.iter().find_map(|(p, s)| match s {
             Stage::Downloading(version, _) => {
                 Some(format!("Downloading {} {version}...", p.name()))
             }
+            Stage::Verifying(version) => Some(format!("Verifying {} {version}...", p.name())),
             _ => None,
         });
         let status = match () {
-            _ if downloading.is_some() => downloading.unwrap_or_default(),
+            _ if fetching.is_some() => fetching.unwrap_or_default(),
             _ if v.error.is_some() => v.error.clone().unwrap_or_default(),
             _ if stages.iter().any(|(_, s)| matches!(s, Stage::Ready(_))) => {
                 "Installs when the device restarts. Keep the power connected".into()
@@ -5447,7 +5450,7 @@ impl App {
             .and_then(|p| v.track(*p));
         let mut legends = vec![back_legend()];
         match picked.map(|t| &t.stage) {
-            Some(Stage::Checking | Stage::Downloading(..)) => {}
+            Some(Stage::Checking | Stage::Downloading(..) | Stage::Verifying(_)) => {}
             Some(Stage::Available(version)) => {
                 legends.push(Legend::new(ButtonLegend::Y, "Check Again"));
                 legends.push(Legend::new(ButtonLegend::A, &format!("Download {version}")));
@@ -7771,7 +7774,9 @@ impl App {
             video: self.apps.as_ref().is_some_and(|apps| matches!(apps.screen(), Some(crate::apps::Screen::Video(v)) if v.error.is_none() && !v.paused() && !v.ended())),
             music: self.music.as_ref().is_some_and(Music::is_playing),
             casting: self.cast_view.casting.is_some(),
-            downloading: matches!(self.updates_view.unslot.stage, Stage::Downloading(..))
+            downloading: [Part::Unslot, Part::BaseOs]
+                .into_iter()
+                .any(|p| self.updates_view.track(p).is_some_and(|t| t.stage.fetching()))
                 || self.cores_view.downloading.is_some()
                 || !self.cores_view.queued.is_empty(),
         };
@@ -9315,14 +9320,38 @@ impl App {
         slot_ui::draw_menu_ground(self.canvas(), self.menu_ground(), out);
         if let Some((tex, w, h)) = self.page_face {
             let canvas = self.canvas();
+            let at = (
+                canvas.centred(w as f32).round(),
+                ((canvas.h - h as f32) / 2.0).floor(),
+            );
             out.push(Draw::Tex {
-                x: canvas.centred(w as f32).round(),
-                y: ((canvas.h - h as f32) / 2.0).floor(),
+                x: at.0,
+                y: at.1,
                 w: w as f32,
                 h: h as f32,
                 tex,
                 alpha: 1.0,
             });
+            if let Phase::Updates { cursor } = self.phase {
+                self.draw_update_throbber(at, cursor, out);
+            }
+        }
+    }
+
+    /// The throbber on the row of a download being verified, which has no count to show.
+    fn draw_update_throbber(&self, page: (f32, f32), cursor: usize, out: &mut Vec<Draw>) {
+        let v = &self.updates_view;
+        let rows = || {
+            [Part::Unslot, Part::BaseOs]
+                .into_iter()
+                .filter_map(|p| v.track(p))
+        };
+        let n = rows().count();
+        for (row, t) in rows().enumerate() {
+            if let Stage::Verifying(_) = t.stage {
+                let cursor = cursor.min(n - 1);
+                slot_ui::draw_row_throbber(page, (n, cursor, row), self.now(), out);
+            }
         }
     }
 

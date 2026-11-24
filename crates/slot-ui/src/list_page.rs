@@ -1,7 +1,10 @@
 //! A page of rows slot fills at run time: the Wi-Fi networks in range, the Bluetooth devices
 //! nearby. Drawn whole into one picture each time it changes, like the keyboard.
 
+use slot_gfx::Draw;
+
 use crate::cart::CartFace;
+use crate::hud::Millis;
 use crate::page::{
     label_into, label_left, legends_into, over, rounded, shrink, Legend, DIM, INK, LIT, LIT_INK,
 };
@@ -71,15 +74,25 @@ const HINTS_H: u32 = 40;
 const BARS_W: u32 = 34;
 const DETAIL_W: u32 = 150;
 
+/// The throbber's dots: their size and pitch, and how long one wave takes to cross them.
+const THROB_DOT: f32 = 7.0;
+const THROB_PITCH: f32 = 11.0;
+const THROB_MS: Millis = 1100;
+/// An unlit dot, as faint as an unlit signal bar.
+const THROB_FAINT: f32 = 0x50 as f32 / 255.0;
+
+/// The first row in view of `rows` with the cursor on `cursor`: the window keeps the cursor as
+/// near its middle as the ends allow.
+fn first_shown(rows: usize, cursor: usize) -> usize {
+    if rows <= LIST_ROWS {
+        return 0;
+    }
+    cursor.saturating_sub(LIST_ROWS / 2).min(rows - LIST_ROWS)
+}
+
 impl ListPage {
-    /// The first row in view: the window keeps the cursor as near its middle as the ends allow.
     pub fn first_shown(&self) -> usize {
-        if self.rows.len() <= LIST_ROWS {
-            return 0;
-        }
-        self.cursor
-            .saturating_sub(LIST_ROWS / 2)
-            .min(self.rows.len() - LIST_ROWS)
+        first_shown(self.rows.len(), self.cursor)
     }
 
     pub fn face(&self) -> UndoFace {
@@ -191,6 +204,47 @@ impl ListPage {
     }
 }
 
+/// Three dots a wave of light crosses, in the right-hand column of row `row` of a page of
+/// `rows` drawn at `page` on the canvas, where a network's signal bars go: for a row whose work
+/// goes on with nothing to count. Drawn each frame over the page's picture, which is only drawn
+/// again when what it says changes.
+pub fn draw_row_throbber(
+    page: (f32, f32),
+    (rows, cursor, row): (usize, usize, usize),
+    now: Millis,
+    out: &mut Vec<Draw>,
+) {
+    let first = first_shown(rows, cursor);
+    if !(first..first + LIST_ROWS).contains(&row) {
+        return;
+    }
+    let ink = match row == cursor {
+        true => LIT_INK,
+        false => INK,
+    };
+    let x = page.0 + (LIST_W - ROW_PAD - BARS_W) as f32;
+    let y =
+        page.1 + (ROWS_Y + (row - first) as u32 * ROW_H) as f32 + (ROW_H as f32 - THROB_DOT) / 2.0;
+    let wave = (now % THROB_MS) as f32 / THROB_MS as f32;
+    for i in 0..3 {
+        // Each dot rises and falls on a raised cosine, a little after the one before it.
+        let u = (wave - i as f32 / 6.0).rem_euclid(1.0);
+        let glow = (0.5 - 0.5 * (u * std::f32::consts::TAU).cos()).powi(2);
+        out.push(Draw::Rect {
+            x: x + i as f32 * THROB_PITCH,
+            y,
+            w: THROB_DOT,
+            h: THROB_DOT,
+            colour: [
+                ink[0] as f32 / 255.0,
+                ink[1] as f32 / 255.0,
+                ink[2] as f32 / 255.0,
+                THROB_FAINT + (1.0 - THROB_FAINT) * glow,
+            ],
+        });
+    }
+}
+
 /// Three rising bars, `level` of them in ink and the rest faint.
 fn bars(rgba: &mut [u8], (x, y, w, h): (u32, u32, u32, u32), level: u8, ink: [u8; 4]) {
     let bar_w = w / 4;
@@ -217,6 +271,77 @@ mod tests {
                 ..ListRow::default()
             })
             .collect()
+    }
+
+    fn dots(rows: usize, cursor: usize, row: usize, now: Millis) -> Vec<(f32, f32, [f32; 4])> {
+        let mut out = Vec::new();
+        draw_row_throbber((20.0, 30.0), (rows, cursor, row), now, &mut out);
+        out.into_iter()
+            .map(|d| match d {
+                Draw::Rect { x, y, colour, .. } => (x, y, colour),
+                other => panic!("the throbber drew {other:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_throbber_sits_in_its_rows_bar_column() {
+        let d = dots(2, 0, 1, 0);
+        assert_eq!(d.len(), 3);
+        let (x0, y0) = (
+            20.0 + (LIST_W - ROW_PAD - BARS_W) as f32,
+            30.0 + (ROWS_Y + ROW_H) as f32,
+        );
+        for (x, y, _) in &d {
+            assert!(
+                (x0..x0 + BARS_W as f32 - THROB_DOT).contains(x),
+                "a dot left the column at {x}"
+            );
+            assert!(
+                (y0..y0 + ROW_H as f32 - THROB_DOT).contains(y),
+                "a dot left its row at {y}"
+            );
+        }
+        assert_eq!(d[0].2[..3], d[1].2[..3], "the dots are not one ink");
+        assert_ne!(
+            dots(2, 1, 1, 0)[0].2[..3],
+            d[0].2[..3],
+            "a lit row's dots are not dark"
+        );
+    }
+
+    #[test]
+    fn the_throbbers_light_crosses_its_dots_and_comes_round() {
+        let alphas = |now| {
+            dots(1, 0, 0, now)
+                .iter()
+                .map(|d| d.2[3])
+                .collect::<Vec<_>>()
+        };
+        let brightest = |now| {
+            let a = alphas(now);
+            (0..3).max_by(|&i, &j| a[i].total_cmp(&a[j])).unwrap()
+        };
+        let step = THROB_MS / 6;
+        assert_eq!(
+            [
+                brightest(3 * step),
+                brightest(4 * step),
+                brightest(5 * step)
+            ],
+            [0, 1, 2],
+            "the light does not cross left to right"
+        );
+        assert_eq!(alphas(0), alphas(THROB_MS), "the wave does not come round");
+        for now in (0..THROB_MS).step_by(37) {
+            assert!(alphas(now).iter().all(|a| (THROB_FAINT..=1.0).contains(a)));
+        }
+    }
+
+    #[test]
+    fn a_row_scrolled_out_of_view_has_no_throbber() {
+        assert!(dots(20, 19, 0, 0).is_empty());
+        assert_eq!(dots(20, 0, 0, 0).len(), 3);
     }
 
     #[test]
