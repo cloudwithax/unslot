@@ -1,3 +1,8 @@
+mod about;
+pub use about::{
+    about_face, about_rect, about_rows, battery_label, draw_about, size_label, sticker_rect,
+    AboutInfo, Storage, ABOUT_H, ABOUT_W,
+};
 mod app_pages;
 pub use app_pages::{
     video_osd, wrap_reader, AppPage, Cover, Dialog, FileIcon, FileRow, FilesPage, GalleryPage,
@@ -125,8 +130,8 @@ pub use slot_chrome::{
     opening, recess, slot_name_y, SlotChrome, ALERT_PX, LIP_H, MOUTH_H, MOUTH_W,
 };
 pub use sticker::{
-    draw_sticker, head_rows, sticker_face, sticker_lines, sticker_rect, StickerFields, COPYRIGHT,
-    CREDITS, DC, FORK, HOME, ORIGIN, STICKER_H, STICKER_W,
+    draw_sticker, head_rows, sticker_face, sticker_lines, StickerFields, COPYRIGHT, CREDITS, DC,
+    FORK, HOME, ORIGIN, STICKER_H, STICKER_W,
 };
 pub use text_page::{wrap as wrap_text, TextPage, TEXT_LINES, TEXT_PX, TEXT_W};
 pub use toast::{line_toast_face, toast_box, toast_face, toast_rect, Toast};

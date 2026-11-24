@@ -111,7 +111,7 @@ impl Copy {
         let name = from.file_name().and_then(|n| n.to_str()).ok_or("That name will not do")?;
         let to = free_name(dir, name);
         let total = size_of(from);
-        if crate::port_runtime::free_bytes(dir).is_some_and(|free| free < total) {
+        if crate::disk::free_bytes(dir).is_some_and(|free| free < total) {
             return Err("Not enough room on the card".into());
         }
         let copy = Copy {
