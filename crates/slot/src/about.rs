@@ -54,9 +54,13 @@ pub fn version(root: Option<&Path>) -> String {
 
 /// The handheld by the name BaseOS gives it, or a readable one for its target, and the chip.
 pub fn device(model: Option<String>, target: Option<String>, chip: &str) -> String {
-    let name = model
-        .filter(|m| !m.trim().is_empty())
-        .or_else(|| target.as_deref().map(target_name));
+    let name = model.filter(|m| !m.trim().is_empty()).or_else(|| {
+        target
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(target_name)
+    });
     let chip = chip.to_uppercase();
     match name {
         Some(name) => format!("{} \u{b7} {chip}", name.trim()),

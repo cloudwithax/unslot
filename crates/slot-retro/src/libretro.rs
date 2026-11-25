@@ -1356,6 +1356,7 @@ impl RetroCore for LibretroCore {
     }
 
     fn use_second_port(&mut self) {
+        let _active = Active::bind(&mut self.host);
         unsafe { (self.api.set_controller_port_device)(1, DEVICE_JOYPAD) };
     }
 

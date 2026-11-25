@@ -475,3 +475,170 @@ fn a_disc_image_is_summed_at_both_of_its_ends() {
         "a different tail"
     );
 }
+
+#[test]
+fn a_large_initial_handshake_and_state_transfer_does_not_trip_lost() {
+    use slot::cable::{ready_packet, state_packets_at, QUIET_FRAMES, SYNC_QUIET_FRAMES};
+
+    let mut host = Lockstep::lockstep(0);
+    let mut join = Lockstep::lockstep(1);
+    let h = hello("pcsx_rearmed", "r22", Some((0xabcd, 4 << 20)));
+    host.arm(h.clone());
+    join.arm(h.clone());
+
+    // Simulate > QUIET_FRAMES stalls while the peer hashes a 4 MB ROM before sending hello.
+    for _ in 0..QUIET_FRAMES + 40 {
+        host.stall();
+        join.stall();
+    }
+    assert!(
+        !host.lost(),
+        "host tripped lost during initial handshake wait"
+    );
+    assert!(
+        !join.lost(),
+        "joiner tripped lost during initial handshake wait"
+    );
+
+    assert!(host.accept(&h.encode()));
+    assert!(join.accept(&h.encode()));
+    assert_eq!(host.take_handshake(), Some(Handshake::Agreed));
+    assert_eq!(join.take_handshake(), Some(Handshake::Agreed));
+    assert_eq!(host.stalled(), 0, "hello did not reset host stall counter");
+    assert_eq!(join.stalled(), 0, "hello did not reset join stall counter");
+
+    host.prime();
+
+    // Transfer a multi-chunk state (~300 KB, 6+ packets) with > QUIET_FRAMES total stalls.
+    let state = vec![0x5au8; 300_000];
+    let packets = state_packets_at(0, &state);
+    assert!(packets.len() > 5);
+    for p in &packets {
+        for _ in 0..30 {
+            host.stall();
+            join.stall();
+        }
+        assert!(
+            !host.lost(),
+            "host tripped lost while joiner downloaded state"
+        );
+        assert!(!join.lost(), "joiner tripped lost between state chunks");
+        assert!(join.accept(p));
+        assert_eq!(join.stalled(), 0, "state chunk did not reset joiner quiet");
+    }
+
+    assert_eq!(join.take_state_at(), Some((Some(0), state)));
+    join.prime();
+    assert!(host.accept(&ready_packet()));
+    assert_eq!(host.stalled(), 0, "KIND_READY did not reset host quiet");
+    assert!(!host.lost());
+    assert!(!join.lost());
+
+    // Once both ends are armed, QUIET_FRAMES applies normally.
+    for _ in 0..QUIET_FRAMES - 1 {
+        host.stall();
+    }
+    assert!(!host.lost());
+    host.stall();
+    assert!(host.lost());
+
+    // Unprimed lockstep only trips lost after SYNC_QUIET_FRAMES with zero wire progress.
+    let mut silent = Lockstep::lockstep(1);
+    for _ in 0..SYNC_QUIET_FRAMES - 1 {
+        silent.stall();
+    }
+    assert!(!silent.lost());
+    silent.stall();
+    assert!(silent.lost());
+}
+
+#[test]
+fn a_lockstep_joiner_never_takes_state_before_handshake_agreement() {
+    use slot::cable::state_packets_at;
+
+    let mut join = Lockstep::lockstep(1);
+    join.arm(hello("snes9x", "1.63", Some((1, 2))));
+    assert!(!join.agreed());
+
+    for p in state_packets_at(0, &[1, 2, 3, 4]) {
+        assert!(!join.accept(&p), "pre-handshake state packet was accepted");
+    }
+    assert_eq!(
+        join.take_state_at(),
+        None,
+        "pre-handshake state was yielded before agreement"
+    );
+
+    // Even after a refused handshake, state packets must still be ignored.
+    assert!(join.accept(&hello("snes9x", "1.63", Some((9, 9))).encode()));
+    assert_eq!(
+        join.take_handshake(),
+        Some(Handshake::Refused(slot::cable::Reject::Rom))
+    );
+    assert!(!join.agreed());
+    for p in state_packets_at(0, &[5, 6, 7, 8]) {
+        assert!(!join.accept(&p));
+    }
+    assert_eq!(join.take_state_at(), None);
+}
+
+#[test]
+fn resync_barrier_aligns_frame_and_discards_stale_pre_ack_packets() {
+    use slot::cable::{resync_ack_packet, state_packets_at};
+
+    let mut host = agreed(0);
+    let mut join = agreed(1);
+    host.prime();
+    join.prime();
+
+    // Advance host to frame 183 and joiner to frame 180 (out of phase).
+    host.finish_resync(183);
+    join.finish_resync(180);
+
+    // Host initiates resync at frame 183 and pauses.
+    let resync_packets = state_packets_at(183, b"host-state-183");
+    host.begin_resync(183);
+    assert!(host.resyncing());
+    assert!(!host.can_sample());
+    assert!(host.ready().is_none());
+
+    // Stale pre-ack inputs, sums, and resend asks from joiner are ignored while host waits.
+    assert!(!host.accept(&encode(183, A)));
+    assert!(host.accept(&sum_packet(180, 0xdead)));
+    assert_eq!(host.take_drift(), None);
+    assert!(host.accept(&RESEND));
+    assert!(!host.take_resend());
+
+    // Joiner receives the resync state, jumps to frame 183, and sends ACK.
+    for p in &resync_packets {
+        assert!(join.accept(p));
+    }
+    assert_eq!(
+        join.take_state_at(),
+        Some((Some(183), b"host-state-183".to_vec()))
+    );
+    join.finish_resync(183);
+    assert_eq!(join.frame(), 183);
+
+    // Host receives ACK and resumes at frame 183 in exact lockstep with joiner.
+    assert!(host.accept(&resync_ack_packet(183)));
+    assert!(!host.resyncing());
+    assert!(host.can_sample());
+    assert_eq!(host.frame(), 183);
+
+    // Exchange inputs across the DELAY window and verify port order & agreement.
+    let mut seen_host = Vec::new();
+    let mut seen_join = Vec::new();
+    for _ in 0..DELAY + 4 {
+        let a = host.sample(A);
+        let b = join.sample(B);
+        assert!(host.accept(&b));
+        assert!(join.accept(&a));
+        seen_host.push(host.ready().expect("host ready"));
+        seen_join.push(join.ready().expect("join ready"));
+        host.advance();
+        join.advance();
+    }
+    assert_eq!(seen_host, seen_join);
+    assert_eq!(seen_host.last(), Some(&(A, B)));
+}

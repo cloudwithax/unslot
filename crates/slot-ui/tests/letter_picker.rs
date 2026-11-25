@@ -25,6 +25,91 @@ fn a_shelf_s_letters_come_once_each_numbers_first() {
 }
 
 #[test]
+fn cjk_and_other_non_latin_titles_file_under_hash_and_fit_480p() {
+    // 50+ distinct Japanese kana/kanji, Chinese, Korean, Cyrillic and accented titles alongside
+    // every ASCII letter A..=Z: must collapse into '#' plus A..=Z (at most 27 entries).
+    let mut names: Vec<String> = (b'A'..=b'Z')
+        .map(|b| format!("{} Game", b as char))
+        .collect();
+    names.extend(
+        [
+            "あ行",
+            "い行",
+            "う行",
+            "え行",
+            "お行",
+            "か行",
+            "き行",
+            "く行",
+            "け行",
+            "こ行",
+            "さ行",
+            "し行",
+            "す行",
+            "せ行",
+            "そ行",
+            "た行",
+            "ち行",
+            "つ行",
+            "て行",
+            "と行",
+            "な行",
+            "に行",
+            "ぬ行",
+            "ね行",
+            "の行",
+            "は行",
+            "ひ行",
+            "ふ行",
+            "へ行",
+            "ほ行",
+            "ま行",
+            "み行",
+            "む行",
+            "め行",
+            "も行",
+            "や行",
+            "ゆ行",
+            "よ行",
+            "ら行",
+            "り行",
+            "る行",
+            "れ行",
+            "ろ行",
+            "わ行",
+            "アークザラッド",
+            "ゼルダの伝説",
+            "ポケットモンスター",
+            "スーパーマリオ",
+            "任天堂",
+            "最終幻想",
+            "메트로이드",
+            "포켓몬스터",
+            "Метроид",
+            "Зельда",
+            "Étoile",
+            "Über",
+        ]
+        .into_iter()
+        .map(str::to_string),
+    );
+    let letters = shelf_letters(names.iter().map(String::as_str));
+    assert_eq!(letters, all());
+    assert!(letters.len() <= 27);
+    assert!(letters.iter().all(|c| *c == '#' || c.is_ascii_uppercase()));
+    assert_eq!(letter_grid(letters.len()), (9, 3));
+    let canvas = Canvas { w: 720.0, h: 480.0 };
+    let (x, y, w, h) = letter_panel(canvas, letters.len());
+    assert!(x > 0.0 && x + w < canvas.w, "across: {x} {w}");
+    assert!(y > slot_ui::PLATE_H, "under top bar: {y}");
+    assert!(
+        y + h < slot_ui::slot_name_y(),
+        "overflowed 480p slot name: {}",
+        y + h
+    );
+}
+
+#[test]
 fn the_letters_make_even_rows_of_up_to_nine() {
     assert_eq!(letter_grid(27), (9, 3));
     assert_eq!(letter_grid(26), (9, 3));

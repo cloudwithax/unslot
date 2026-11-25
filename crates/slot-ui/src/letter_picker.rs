@@ -107,8 +107,8 @@ pub struct LetterPicker {
     close: Option<Close>,
 }
 
-/// The initials of `names` as the shelf files them, each once: `#` for numbers and signs, then
-/// the letters in order.
+/// The initials of `names` as the shelf files them, each once: `#` for numbers, signs and
+/// non-Latin titles, then A to Z in order.
 pub fn shelf_letters<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<char> {
     let mut letters: Vec<char> = names.into_iter().map(slot_store::initial).collect();
     letters.sort_by_key(|c| (*c != '#', *c));

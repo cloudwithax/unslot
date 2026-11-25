@@ -199,3 +199,33 @@ fn held_right_steps_along_the_letters_after_a_pause() {
     a.tick_ms(at + 100 + slot_ui::REPEAT_DELAY_MS);
     assert_eq!(a.letter_picker().map(|p| p.lit()), Some('Z'));
 }
+
+#[test]
+fn cjk_and_non_latin_carts_share_the_hash_bucket_in_the_picker() {
+    let stems = [
+        "Advance Wars",
+        "Zelda",
+        "ゼルダの伝説",
+        "ポケットモンスター",
+        "메트로이드",
+        "Метроид",
+    ];
+    let (_d, mut a) = on_shelf(&stems);
+    a.apply_at(Action::GbaDown(Btn::Right), T);
+    a.tick_ms(T + LETTERS_HOLD_MS);
+    let picker = a.letter_picker().expect("open at 3 s");
+    assert_eq!(picker.letters(), &['#', 'A', 'Z']);
+    // Step to '#' and jump to the first non-Latin cart filed under '#'.
+    let at = T + LETTERS_HOLD_MS;
+    a.apply_at(Action::GbaUp(Btn::Right), at + 50);
+    while a.letter_picker().map(|p| p.lit()) != Some('#') {
+        a.apply_at(Action::GbaDown(Btn::Left), at + 100);
+        a.apply_at(Action::GbaUp(Btn::Left), at + 110);
+    }
+    a.apply_at(Action::GbaDown(Btn::A), at + 200);
+    assert_eq!(
+        a.selected_stem().map(slot_store::initial),
+        Some('#'),
+        "picking '#' did not land on a non-Latin cart"
+    );
+}

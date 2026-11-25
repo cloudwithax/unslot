@@ -28,6 +28,9 @@ fn a_release_file_with_no_model_names_the_target_readably() {
         "Anbernic RG34XX SP \u{b7} H700"
     );
     assert_eq!(device(None, some("rg99xx"), "h700"), "RG99XX \u{b7} H700");
+    assert_eq!(device(None, some(""), "h700"), "H700");
+    assert_eq!(device(None, some("   "), "h700"), "H700");
+    assert_eq!(device(some("  "), some("  "), "h700"), "H700");
     assert_eq!(device(None, None, "h700"), "H700");
 }
 

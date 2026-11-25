@@ -254,7 +254,6 @@ const SPECS: [Spec; Platform::COUNT] = [
         dir: "GG",
         extensions: &["gg"],
         cores: &[Core::GenesisPlusGx, Core::Picodrive, Core::Smsplus],
-        netplay: true,
         ..HANDHELD
     },
     Spec {

@@ -15,12 +15,17 @@ const KIND_HELLO: u8 = 4;
 const KIND_REJECT: u8 = 5;
 const KIND_SUM: u8 = 6;
 const KIND_RESEND: u8 = 7;
+const KIND_STATE_START: u8 = 8;
+const KIND_RESYNC_ACK: u8 = 9;
 
 const CHUNK: usize = 60_000;
 
+/// Cap pre-allocation from a `KIND_STATE_START` header so a malformed peer cannot OOM the device.
+const MAX_STATE_RESERVE: usize = 16 << 20;
+
 /// The wire protocol's version, in the handshake both ends of a lockstep session make before
 /// either sends a machine over: an end running another one is refused rather than played with.
-pub const PROTOCOL: u8 = 1;
+pub const PROTOCOL: u8 = 2;
 
 /// How often a lockstep pair compares a sum of the two machines' memory. Often enough to catch
 /// drift in a few seconds of play, and rarely enough that walking the memory costs a Cortex-A53
@@ -75,6 +80,28 @@ pub fn state_packets(state: &[u8]) -> Vec<Vec<u8>> {
         Some(last) => last[0] = KIND_STATE_END,
         None => out.push(vec![KIND_STATE_END]),
     }
+    out
+}
+
+/// Puts `state` on the wire preceded by a header naming the exact `frame` it was taken at, so a
+/// lockstep joiner aligns its cable counter and input queues with the host's machine.
+pub fn state_packets_at(frame: u64, state: &[u8]) -> Vec<Vec<u8>> {
+    let mut header = Vec::with_capacity(13);
+    header.push(KIND_STATE_START);
+    header.extend_from_slice(&frame.to_le_bytes());
+    header.extend_from_slice(&(state.len().min(u32::MAX as usize) as u32).to_le_bytes());
+    let mut out = Vec::with_capacity(state.len() / CHUNK + 2);
+    out.push(header);
+    out.extend(state_packets(state));
+    out
+}
+
+/// Tells the host the joiner has restored the state for `frame` and re-seeded its queues to
+/// resume stepping from `frame` in lockstep.
+pub fn resync_ack_packet(frame: u64) -> [u8; 9] {
+    let mut out = [0u8; 9];
+    out[0] = KIND_RESYNC_ACK;
+    out[1..9].copy_from_slice(&frame.to_le_bytes());
     out
 }
 
@@ -262,12 +289,18 @@ pub struct Cable {
     stalled: u32,
     primed: bool,
     incoming: Vec<u8>,
+    /// The frame carried in `KIND_STATE_START` for the state currently arriving or ready.
+    incoming_frame: Option<u64>,
+    /// True between `KIND_STATE_START` / first `KIND_STATE` and `KIND_STATE_END`.
+    receiving_state: bool,
     complete: bool,
     peer_ready: bool,
     /// Whether this session is two copies of one core stepped together rather than a core that
     /// runs both machines itself. Only such a session has a handshake, memory checks and a
     /// second pad of its own.
     lockstep: bool,
+    /// Whether the lockstep handshake agreed on protocol, core, version, and game.
+    agreed: bool,
     /// This end's handshake, before the peer's arrives; None where the core links itself.
     hello: Option<Hello>,
     /// What the handshake came to, for the emu thread to act on.
@@ -279,6 +312,9 @@ pub struct Cable {
     drift: Option<Drift>,
     /// Whether the peer has asked for the host's machine again.
     resend: bool,
+    /// Set on the host while waiting for the joiner's `KIND_RESYNC_ACK(frame)` after sending a
+    /// resync state; stepping and input sampling pause and stale peer packets are discarded.
+    resync_wait: Option<u64>,
     /// Checks made, resyncs asked for and how many checks running have found the two machines
     /// apart, for the log line that says how a session is holding together.
     checks: u32,
@@ -313,15 +349,19 @@ impl Cable {
             // does rather than over a machine that has already walked them.
             primed: player == 0 && !lockstep,
             incoming: Vec::new(),
+            incoming_frame: None,
+            receiving_state: false,
             complete: false,
             peer_ready: player != 0,
             lockstep,
+            agreed: false,
             hello: None,
             handshake: None,
             mine_sum: None,
             theirs_sum: None,
             drift: None,
             resend: false,
+            resync_wait: None,
             checks: 0,
             resyncs: 0,
             drifts: 0,
@@ -330,6 +370,27 @@ impl Cable {
 
     pub fn lockstep_session(&self) -> bool {
         self.lockstep
+    }
+
+    pub fn agreed(&self) -> bool {
+        self.agreed
+    }
+
+    pub fn resyncing(&self) -> bool {
+        self.resync_wait.is_some()
+    }
+
+    /// Whether a control event (handshake, drift verdict, or completed state) is ready for the
+    /// emulator loop to act on without waiting out a frame budget.
+    pub fn has_control(&self) -> bool {
+        self.handshake.is_some()
+            || self.drift.is_some()
+            || (self.complete && (!self.lockstep || self.agreed))
+    }
+
+    /// Whether this end should stamp and transmit its local input for `frame + DELAY`.
+    pub fn can_sample(&self) -> bool {
+        self.primed && self.resync_wait.is_none() && !self.receiving_state && !self.complete
     }
 
     pub fn checks(&self) -> u32 {
@@ -392,6 +453,36 @@ impl Cable {
         });
     }
 
+    /// Pauses the host at `frame` after putting a resync state on the wire. Stale masks and
+    /// sums sent by the joiner before it restores `frame` are ignored until `KIND_RESYNC_ACK`.
+    pub fn begin_resync(&mut self, frame: u64) {
+        self.frame = frame;
+        self.local.clear();
+        self.remote.clear();
+        self.mine_sum = None;
+        self.theirs_sum = None;
+        self.resend = false;
+        self.resync_wait = Some(frame);
+        self.stalled = 0;
+    }
+
+    /// Aligns both queues to `frame` with fresh `DELAY` idle seeds, resuming lockstep cleanly
+    /// without any pre-resync masks or checksums leaking across the boundary.
+    pub fn finish_resync(&mut self, frame: u64) {
+        let idle = ButtonMask::default();
+        let seed: BTreeMap<u64, ButtonMask> = (frame..frame + DELAY).map(|f| (f, idle)).collect();
+        self.frame = frame;
+        self.local = seed.clone();
+        self.remote = seed;
+        self.mine_sum = None;
+        self.theirs_sum = None;
+        self.drift = None;
+        self.resend = false;
+        self.resync_wait = None;
+        self.stalled = 0;
+        self.primed = true;
+    }
+
     pub fn primed(&self) -> bool {
         self.primed
     }
@@ -400,16 +491,24 @@ impl Cable {
         self.primed && self.peer_ready
     }
 
-    pub fn take_state(&mut self) -> Option<Vec<u8>> {
-        if !self.complete {
+    /// Takes a completed state along with the frame carried in `KIND_STATE_START` (if any).
+    /// In lockstep mode, never yields a state until the handshake has agreed.
+    pub fn take_state_at(&mut self) -> Option<(Option<u64>, Vec<u8>)> {
+        if !self.complete || (self.lockstep && !self.agreed) {
             return None;
         }
         self.complete = false;
-        Some(std::mem::take(&mut self.incoming))
+        let frame = self.incoming_frame.take();
+        Some((frame, std::mem::take(&mut self.incoming)))
+    }
+
+    pub fn take_state(&mut self) -> Option<Vec<u8>> {
+        self.take_state_at().map(|(_, state)| state)
     }
 
     pub fn prime(&mut self) {
         self.primed = true;
+        self.stalled = 0;
     }
 
     pub fn player(&self) -> u8 {
@@ -424,6 +523,23 @@ impl Cable {
         self.stalled
     }
 
+    /// Whether the peer has gone silent past the grace window for the current phase.
+    /// Handshake, initial state transfer, and resync allow `SYNC_QUIET_FRAMES` so multi-megabyte
+    /// transfers (e.g. PlayStation / Sega CD) do not trip `link_lost`.
+    pub fn lost(&self) -> bool {
+        let limit = if !self.primed
+            || self.receiving_state
+            || self.complete
+            || self.resync_wait.is_some()
+            || (self.lockstep && !self.peer_ready)
+        {
+            SYNC_QUIET_FRAMES
+        } else {
+            QUIET_FRAMES
+        };
+        self.stalled >= limit
+    }
+
     pub fn sample(&mut self, mask: ButtonMask) -> [u8; PACKET] {
         let frame = self.frame + DELAY;
         let mask = *self.local.entry(frame).or_insert(mask);
@@ -434,24 +550,69 @@ impl Cable {
         match buf.first() {
             Some(&KIND_READY) => {
                 self.peer_ready = true;
+                self.stalled = 0;
+                return true;
+            }
+            Some(&KIND_STATE_START) => {
+                if self.lockstep && !self.agreed {
+                    return false;
+                }
+                let Some(frame) = buf.get(1..9).and_then(|b| b.try_into().ok()) else {
+                    return false;
+                };
+                let Some(len) = buf.get(9..13).and_then(|b| b.try_into().ok()) else {
+                    return false;
+                };
+                let frame = u64::from_le_bytes(frame);
+                let len = u32::from_le_bytes(len) as usize;
+                self.incoming.clear();
+                self.incoming.reserve(len.min(MAX_STATE_RESERVE));
+                self.incoming_frame = Some(frame);
+                self.receiving_state = true;
+                self.complete = false;
+                self.stalled = 0;
                 return true;
             }
             Some(&KIND_STATE) => {
+                if self.lockstep && !self.agreed {
+                    return false;
+                }
                 self.incoming.extend_from_slice(&buf[1..]);
+                self.receiving_state = true;
+                self.stalled = 0;
                 return true;
             }
             Some(&KIND_STATE_END) => {
+                if self.lockstep && !self.agreed {
+                    return false;
+                }
                 self.incoming.extend_from_slice(&buf[1..]);
+                self.receiving_state = false;
                 self.complete = true;
+                self.stalled = 0;
+                return true;
+            }
+            Some(&KIND_RESYNC_ACK) => {
+                let Some(frame) = buf.get(1..9).and_then(|b| b.try_into().ok()) else {
+                    return false;
+                };
+                let frame = u64::from_le_bytes(frame);
+                if self.resync_wait == Some(frame) {
+                    self.finish_resync(frame);
+                }
                 return true;
             }
             Some(&KIND_HELLO) => {
+                self.stalled = 0;
                 // A peer this end has no handshake of its own for is one whose session is not
                 // this one — its core links itself, or it runs another game a whole system away
                 // — and cannot be played with.
                 let verdict = match (Hello::decode(buf), self.hello.as_ref()) {
                     (Some(theirs), Some(mine)) => match compare(mine, &theirs) {
-                        None => Handshake::Agreed,
+                        None => {
+                            self.agreed = true;
+                            Handshake::Agreed
+                        }
                         Some(reject) => Handshake::Refused(reject),
                     },
                     _ => Handshake::Refused(Reject::Protocol),
@@ -465,6 +626,9 @@ impl Cable {
                 return true;
             }
             Some(&KIND_SUM) => {
+                if self.resync_wait.is_some() {
+                    return true;
+                }
                 let Some(frame) = buf.get(1..9).and_then(|b| b.try_into().ok()) else {
                     return false;
                 };
@@ -476,10 +640,15 @@ impl Cable {
                 return true;
             }
             Some(&KIND_RESEND) => {
-                self.resend = true;
+                if self.resync_wait.is_none() {
+                    self.resend = true;
+                }
                 return true;
             }
             _ => {}
+        }
+        if self.resync_wait.is_some() {
+            return false;
         }
         let Some((frame, mask)) = decode(buf) else {
             return false;
@@ -492,7 +661,7 @@ impl Cable {
     }
 
     pub fn ready(&self) -> Option<(ButtonMask, ButtonMask)> {
-        if !self.primed {
+        if !self.primed || self.resync_wait.is_some() || self.receiving_state || self.complete {
             return None;
         }
         let mine = *self.local.get(&self.frame)?;
@@ -516,3 +685,6 @@ impl Cable {
 }
 
 pub const QUIET_FRAMES: u32 = 60;
+
+/// Grace window (~10 s at 60 Hz) during initial handshake, large state transfers, and resync.
+pub const SYNC_QUIET_FRAMES: u32 = 600;

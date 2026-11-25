@@ -77,7 +77,6 @@ fn every_system_slot_can_link_is_a_console_with_a_second_controller() {
             "Super Nintendo",
             "Sega Genesis",
             "Sega Master System",
-            "Sega Game Gear",
             "PC Engine",
             "PlayStation",
             "Arcade",
@@ -133,6 +132,7 @@ fn the_systems_one_pad_cannot_drive_are_left_alone() {
         (Platform::Dreamcast, "drawn with the GPU"),
         (Platform::Vectrex, "drawn with the GPU"),
         (Platform::VirtualBoy, "one controller"),
+        (Platform::GameGear, "one controller"),
         (Platform::PcFx, "one controller"),
         (Platform::WonderSwan, "one controller"),
         (Platform::Lynx, "one controller"),
@@ -215,6 +215,18 @@ fn a_game_boy_inside_its_core_says_there_is_no_link() {
             assert_eq!(app.link_player(), None, "{core:?} set up a link anyway");
         }
     }
+}
+
+#[test]
+fn a_game_gear_game_says_there_is_no_link() {
+    // Game Gear is a single-player handheld whose real multiplayer uses a serial cable, not a
+    // second pad port: even on Genesis Plus GX (which supports lockstep for Master System and
+    // Genesis), slot must refuse lockstep netplay with NoLink.
+    let (mut app, _d) = playing("GG", "gg", "Sonic", Platform::GameGear, Core::GenesisPlusGx);
+    assert!(!Platform::GameGear.netplay(Core::GenesisPlusGx));
+    app.apply(Action::GameMenu);
+    assert_eq!(app.game_menu(), None, "Game Gear opened a link screen");
+    assert_eq!(app.toast(), Some(Toast::NoLink), "Game Gear said nothing");
 }
 
 #[test]

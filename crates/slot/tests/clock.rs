@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use common::{app_booting_at, app_booting_with_clock, tmp_root_with_carts, Clock};
 use slot::app::{App, Phase};
 use slot::clock::{self, Keep, Mark, NetTime};
+use slot::wifi::WifiView;
 use slot_input::{Action, Btn};
 use slot_power::{Power, SimPlatform};
 use slot_store::{read_slot_state, write_slot_state, SlotState};
@@ -721,6 +722,88 @@ fn a_reply_with_no_date_to_trust_gives_no_time() {
     assert_eq!(
         clock::date_from_headers("Date: Wed, 12 Foo 2026 18:23:42 GMT\r\n"),
         None
+    );
+    // Out-of-range years (e.g. captive portal or malformed Date headers) must be rejected.
+    assert_eq!(
+        clock::date_from_headers("Date: Fri, 31 Dec 1999 23:59:59 GMT\r\n"),
+        None
+    );
+    assert_eq!(
+        clock::date_from_headers("Date: Tue, 31 Dec 2019 23:59:59 GMT\r\n"),
+        None
+    );
+    assert_eq!(
+        clock::date_from_headers("Date: Sat, 01 Jan 2101 00:00:00 GMT\r\n"),
+        None
+    );
+    assert_eq!(
+        clock::date_from_headers("Date: Wed, 12 Aug 999999999999 18:23:42 GMT\r\n"),
+        None
+    );
+    assert_eq!(
+        clock::date_from_headers("Date: Wed, 01 Jan 2020 00:00:00 GMT\r\n"),
+        Some(clock::CLOCK_FLOOR)
+    );
+    assert!(
+        clock::date_from_headers("Date: Fri, 31 Dec 2100 23:59:59 GMT\r\n").is_some(),
+        "upper bound 2100 should still be accepted"
+    );
+}
+
+#[test]
+fn clock_sync_waits_for_an_ip_address_rather_than_racing_dhcp() {
+    let d = tmp_root_with_carts(&["Emerald", "Fusion"]);
+    write_slot_state(
+        d.path(),
+        &SlotState {
+            clock_set: true,
+            wifi: true,
+            ..SlotState::default()
+        },
+    )
+    .unwrap();
+    the_card_knows(d.path());
+    let (mut a, clock) = app_booting_at(d.path(), 0);
+    assert_eq!(clock.get(), KNOWN);
+    let asked = Arc::new(AtomicUsize::new(0));
+    a.set_net_time(Box::new(Answered {
+        secs: Some(KNOWN + DAY),
+        asked: asked.clone(),
+    }));
+
+    // Associated with the AP, but udhcpc has not handed out an IP yet: must not fetch.
+    a.set_wifi_view(WifiView {
+        on: true,
+        connected: Some("Cafe Guest".into()),
+        ip: None,
+        ..WifiView::default()
+    });
+    a.tick_ms(16);
+    a.tick_ms(500);
+    assert_eq!(
+        asked.load(Ordering::Relaxed),
+        0,
+        "asked the network before DHCP assigned an IP"
+    );
+    assert_eq!(clock.get(), KNOWN);
+
+    // Once DHCP assigns an IP, the first sync fires immediately without backoff.
+    a.set_wifi_view(WifiView {
+        on: true,
+        connected: Some("Cafe Guest".into()),
+        ip: Some("192.168.1.42".into()),
+        ..WifiView::default()
+    });
+    a.tick_ms(516);
+    a.tick_ms(532);
+    assert_eq!(asked.load(Ordering::Relaxed), 1);
+    assert_eq!(clock.get(), KNOWN + DAY);
+    assert_eq!(
+        clock::read(d.path()),
+        Some(Mark {
+            utc: KNOWN + DAY,
+            uncertain: false,
+        })
     );
 }
 

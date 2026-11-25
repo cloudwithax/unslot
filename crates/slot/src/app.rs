@@ -639,7 +639,7 @@ pub struct App {
     core_board_face: Option<TexId>,
     core_interior_face: Option<TexId>,
     core_lid_face: Option<TexId>,
-    core_faces_stem: Option<String>,
+    core_faces_stem: Option<(Platform, String)>,
     core_socket_faces: Vec<TexId>,
     core_chip_faces: Vec<TexId>,
     core_blank_chip_face: Option<TexId>,
@@ -3317,6 +3317,18 @@ impl App {
         self.sync_link_badge();
     }
 
+    /// Clears a transient link-loss countdown once the peer answers again, restoring the healthy
+    /// badge before `LINK_LOST_MS` tears the session down.
+    pub fn peer_back(&mut self) {
+        let cleared = self
+            .link
+            .as_mut()
+            .is_some_and(|session| session.lost_at.take().is_some());
+        if cleared {
+            self.sync_link_badge();
+        }
+    }
+
     pub fn bios_mismatch(&mut self) {
         if !self.link_active() {
             return;
@@ -3974,11 +3986,12 @@ impl App {
         self.refuse_seated();
     }
 
+    pub fn selected_cart(&self) -> Option<&Cart> {
+        self.shelf().carts.get(self.shelf().index)
+    }
+
     pub fn selected_stem(&self) -> Option<&str> {
-        self.shelf()
-            .carts
-            .get(self.shelf().index)
-            .map(|c| c.stem.as_str())
+        self.selected_cart().map(|c| c.stem.as_str())
     }
 
     pub fn battery(&self) -> Option<Battery> {
@@ -5185,11 +5198,11 @@ impl App {
     }
 
     fn start_play_session(&mut self, stem: &str) {
-        let Some(cart) = self
-            .seated_cart()
-            .filter(|c| c.stem == stem)
-            .or_else(|| self.all_carts.iter().find(|c| c.stem == stem && c.platform == self.platform))
-        else {
+        let Some(cart) = self.seated_cart().filter(|c| c.stem == stem).or_else(|| {
+            self.all_carts
+                .iter()
+                .find(|c| c.stem == stem && c.platform == self.platform)
+        }) else {
             return;
         };
         if matches!(cart.platform, Platform::Apps) {
@@ -5430,12 +5443,18 @@ impl App {
                 return;
             }
             RetroshelfPage::Main { cursor } => match (cursor, action) {
-                (_, Action::GbaDown(Btn::Up)) => {
-                    (RetroshelfPage::Main { cursor: (cursor + 2) % 3 }, None)
-                }
-                (_, Action::GbaDown(Btn::Down)) => {
-                    (RetroshelfPage::Main { cursor: (cursor + 1) % 3 }, None)
-                }
+                (_, Action::GbaDown(Btn::Up)) => (
+                    RetroshelfPage::Main {
+                        cursor: (cursor + 2) % 3,
+                    },
+                    None,
+                ),
+                (_, Action::GbaDown(Btn::Down)) => (
+                    RetroshelfPage::Main {
+                        cursor: (cursor + 1) % 3,
+                    },
+                    None,
+                ),
                 (0, Action::GbaDown(Btn::A)) if self.retroshelf_conf.linked() => {
                     let note = match self.root.as_deref().map(crate::retroshelf::sign_out) {
                         Some(Ok(())) => "Unlinked from RetroShelf".to_string(),
@@ -5562,7 +5581,10 @@ impl App {
         let v = &self.retroshelf_view;
         let (status, url) = match &v.pairing {
             Some(p) => (
-                format!("Scan to link, or enter {} at retroshelf.org/link", p.user_code),
+                format!(
+                    "Scan to link, or enter {} at retroshelf.org/link",
+                    p.user_code
+                ),
                 p.url.clone(),
             ),
             None => (
@@ -5880,10 +5902,10 @@ impl App {
     }
 
     /// Writes the time down every so often, and corrects a clock that was only put back at boot
-    /// once there is Wi-Fi to take the real time from.
+    /// once DHCP has handed the Wi-Fi an address.
     fn tend_clock(&mut self) {
         let now = self.now();
-        let online = self.wifi_view.connected.is_some();
+        let online = self.wifi_view.ip.is_some();
         let Some(root) = self.root.as_deref() else {
             return;
         };
@@ -6218,6 +6240,13 @@ impl App {
 
     pub fn wifi_view(&self) -> &WifiView {
         &self.wifi_view
+    }
+
+    /// Sets the Wi-Fi view directly, detaching any background radio thread; tests use this to
+    /// stage intermediate states such as an associated link still waiting on DHCP.
+    pub fn set_wifi_view(&mut self, view: WifiView) {
+        self.wifi = None;
+        self.wifi_view = view;
     }
 
     fn network_rows(&self) -> Vec<NetRow> {
@@ -6618,18 +6647,16 @@ impl App {
             Phase::Romm { page, note } => {
                 Some(PageModel::List(self.romm_page(*page, note.as_deref())))
             }
-            Phase::Playtime { cursor, sort } => {
-                Some(PageModel::App(slot_ui::AppPage::Playtime(
-                    self.playtime_page(*cursor, *sort),
-                )))
-            }
+            Phase::Playtime { cursor, sort } => Some(PageModel::App(slot_ui::AppPage::Playtime(
+                self.playtime_page(*cursor, *sort),
+            ))),
             Phase::Retroshelf {
                 page: RetroshelfPage::SignIn,
                 ..
             } => Some(PageModel::Qr(self.retroshelf_sign_in_page())),
-            Phase::Retroshelf { page, note } => {
-                Some(PageModel::List(self.retroshelf_page(*page, note.as_deref())))
-            }
+            Phase::Retroshelf { page, note } => Some(PageModel::List(
+                self.retroshelf_page(*page, note.as_deref()),
+            )),
             Phase::TailscaleLogin => match &self.services_view.tailnet {
                 Tailnet::SignIn(url) => Some(PageModel::Qr(QrPage {
                     title: "Tailscale".into(),
@@ -9853,7 +9880,7 @@ impl App {
     pub fn set_core_board_faces(&mut self, board: TexId, lid: TexId) {
         self.core_board_face = Some(board);
         self.core_lid_face = Some(lid);
-        self.core_faces_stem = self.selected_stem().map(str::to_string);
+        self.core_faces_stem = self.selected_cart().map(|c| (c.platform, c.stem.clone()));
     }
 
     /// The disc and cut-open shell `stem`'s face was split into, which turn and stay still as
@@ -10724,8 +10751,11 @@ impl App {
 
     fn core_faces_ready(&self) -> bool {
         self.core_faces_stem
-            .as_deref()
-            .is_some_and(|stem| self.selected_stem() == Some(stem))
+            .as_ref()
+            .is_some_and(|(platform, stem)| {
+                self.selected_cart()
+                    .is_some_and(|c| c.platform == *platform && c.stem == *stem)
+            })
     }
 
     fn core_picker_input(&mut self, action: Action) {
@@ -11668,5 +11698,76 @@ fn refusal_toast(fail: Reject) -> Toast {
         Reject::Rom => Toast::GameMismatch,
         Reject::State => Toast::GameRefused,
         Reject::Drift => Toast::LinkDrifted,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_cart(platform: Platform, stem: &str) -> Cart {
+        Cart {
+            platform,
+            stem: stem.to_string(),
+            rom: PathBuf::from(format!("Games/{}/{stem}.iso", platform.dir_name())),
+            label: None,
+            title: String::new(),
+            code: String::new(),
+            shell: None,
+        }
+    }
+
+    #[test]
+    fn peer_back_clears_transient_loss_and_preserves_the_session() {
+        let mut app = App::new(vec![test_cart(Platform::Gba, "Emerald")]);
+        app.phase = Phase::Playing {
+            cart: "Emerald".into(),
+        };
+        app.begin_link(0);
+        assert_eq!(app.link_badge(), LinkBadge::Hosting);
+
+        app.peer_lost();
+        assert_eq!(app.link_badge(), LinkBadge::HostingLost);
+        for _ in 0..60 {
+            app.update(1.0 / 60.0);
+        }
+        assert!(app.link_active());
+        assert_eq!(app.link_badge(), LinkBadge::HostingLost);
+
+        // Peer recovers before LINK_LOST_MS expires: countdown clears and badge heals.
+        app.peer_back();
+        assert_eq!(app.link_badge(), LinkBadge::Hosting);
+        for _ in 0..180 {
+            app.update(1.0 / 60.0);
+        }
+        assert!(
+            app.link_active(),
+            "a recovered session was still torn down after LINK_LOST_MS"
+        );
+        assert_eq!(app.link_badge(), LinkBadge::Hosting);
+    }
+
+    #[test]
+    fn selected_cart_and_core_faces_distinguish_duplicate_stems_across_platforms() {
+        let mut app = App::new(vec![
+            test_cart(Platform::PlayStation, "Final Fantasy Tactics"),
+            test_cart(Platform::Psp, "Final Fantasy Tactics"),
+        ]);
+        assert_eq!(
+            app.selected_cart().map(|c| (c.platform, c.stem.as_str())),
+            Some((Platform::PlayStation, "Final Fantasy Tactics"))
+        );
+        app.set_core_board_faces(TexId::from_raw(1), TexId::from_raw(2));
+        assert!(app.core_faces_ready());
+
+        app.apply(Action::GbaDown(Btn::R1));
+        assert_eq!(
+            app.selected_cart().map(|c| (c.platform, c.stem.as_str())),
+            Some((Platform::Psp, "Final Fantasy Tactics"))
+        );
+        assert!(
+            !app.core_faces_ready(),
+            "PS1 core faces were reused for a PSP cart with the same stem"
+        );
     }
 }

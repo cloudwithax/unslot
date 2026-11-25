@@ -831,11 +831,7 @@ impl Worker {
         let mut turbo_frame = 0u32;
         let mut transport: Option<Box<dyn LinkChannel>> = None;
         let mut cable: Option<Cable> = None;
-        let mut cable_presents = 0u32;
-        let mut cable_stalls = 0u32;
-        let mut cable_said = Instant::now();
-        let mut cable_core = Duration::ZERO;
-        let mut cable_wait = Duration::ZERO;
+        let mut cable_stats = CableStats::new();
         let mut ff = (0u32, 0u32, Duration::ZERO, Instant::now());
         // Quarter frames owed at fast forward, carried over to the next present.
         let mut owed = 0u32;
@@ -861,6 +857,7 @@ impl Worker {
                     &rom,
                     &mut transport,
                     &mut cable,
+                    &mut cable_stats,
                     &link,
                 );
             }
@@ -892,21 +889,23 @@ impl Worker {
                             Some(cable::Handshake::Refused(reject)) => {
                                 // Both ends compare the same two handshakes, so both refuse and
                                 // both say so: only the first is acted on.
-                                if self.shared.netplay_fail.load(Ordering::Relaxed) == 0 {
-                                    eprintln!("slot: netplay: refused: {reject:?}");
-                                    t.send(NETPACKET_RELIABLE, &cable::reject_packet(reject));
-                                    self.shared
-                                        .netplay_fail
-                                        .store(reject.code(), Ordering::Relaxed);
-                                }
+                                self.fail_netplay(t.as_mut(), reject);
                             }
                             Some(cable::Handshake::Agreed) => {
                                 // Both ends run the same core on the same game: the host's
                                 // machine is the one the joiner carries on from.
                                 eprintln!("slot: netplay: agreed, running the same game");
                                 if c.player() == 0 {
-                                    send_state(core.as_mut(), t.as_mut(), "netplay");
-                                    c.prime();
+                                    if send_state(
+                                        core.as_mut(),
+                                        t.as_mut(),
+                                        Some(c.frame()),
+                                        "netplay",
+                                    ) {
+                                        c.prime();
+                                    } else {
+                                        self.fail_netplay(t.as_mut(), cable::Reject::State);
+                                    }
                                 }
                             }
                         }
@@ -918,9 +917,17 @@ impl Worker {
                                     "slot: netplay: the two games have drifted apart at frame {}, putting them back together",
                                     c.frame(),
                                 );
-                                match c.player() {
-                                    0 => send_state(core.as_mut(), t.as_mut(), "netplay"),
-                                    _ => t.send(NETPACKET_RELIABLE, &cable::RESEND),
+                                // Only the host initiates the resync state transfer, pausing at
+                                // its current frame until the joiner acknowledges restore so both
+                                // ends resume in exact lockstep with no double-send.
+                                if c.player() == 0 {
+                                    let frame = c.frame();
+                                    if send_state(core.as_mut(), t.as_mut(), Some(frame), "netplay")
+                                    {
+                                        c.begin_resync(frame);
+                                    } else {
+                                        self.fail_netplay(t.as_mut(), cable::Reject::State);
+                                    }
                                 }
                             }
                             Some(cable::Drift::Lost) => {
@@ -929,54 +936,86 @@ impl Worker {
                                     cable::MAX_DRIFTS,
                                     c.frame(),
                                 );
-                                self.shared
-                                    .netplay_fail
-                                    .store(cable::Reject::Drift.code(), Ordering::Relaxed);
+                                self.fail_netplay(t.as_mut(), cable::Reject::Drift);
                             }
                         }
-                        if c.take_resend() && c.player() == 0 {
+                        if c.take_resend() && c.player() == 0 && !c.resyncing() {
                             eprintln!("slot: netplay: player 2 asked for the game again");
-                            send_state(core.as_mut(), t.as_mut(), "netplay");
-                        }
-                        if let Some(state) = c.take_state() {
-                            // The pair mGBA runs itself keeps two machines in one state, and the
-                            // two have to be on the same GBA BIOS; a lockstep session's state is
-                            // the whole machine the peer sent, which the handshake has already
-                            // said is the same core on the same game.
-                            let bios_ok = c.lockstep_session()
-                                || link_state::same_bios(
-                                    &state,
-                                    &core.serialize().unwrap_or_default(),
-                                );
-                            if !bios_ok {
-                                eprintln!("slot: cable: the host runs another GBA BIOS");
-                                self.shared.bios_mismatch.store(true, Ordering::Relaxed);
+                            let frame = c.frame();
+                            if send_state(core.as_mut(), t.as_mut(), Some(frame), "netplay") {
+                                c.begin_resync(frame);
                             } else {
-                                match core.unserialize(&state) {
-                                    Ok(()) => {
-                                        eprintln!(
-                                            "slot: {}: restored {} bytes at frame {}, running the host's game",
-                                            match c.lockstep_session() {
-                                                true => "netplay",
-                                                false => "cable",
-                                            },
-                                            state.len(),
-                                            c.frame(),
-                                        );
-                                        c.prime();
-                                        t.send(NETPACKET_RELIABLE, &cable::ready_packet());
-                                    }
-                                    Err(e) => {
-                                        eprintln!("slot: cable: the state was refused: {e}");
-                                        if c.lockstep_session() {
-                                            self.shared.netplay_fail.store(
-                                                cable::Reject::State.code(),
-                                                Ordering::Relaxed,
-                                            );
+                                self.fail_netplay(t.as_mut(), cable::Reject::State);
+                            }
+                        }
+                        if !c.lockstep_session() || c.agreed() {
+                            if let Some((state_frame, state)) = c.take_state_at() {
+                                // The pair mGBA runs itself keeps two machines in one state, and
+                                // the two have to be on the same GBA BIOS; a lockstep session's
+                                // state is the whole machine the peer sent, which the handshake
+                                // has already said is the same core on the same game.
+                                let bios_ok = c.lockstep_session()
+                                    || link_state::same_bios(
+                                        &state,
+                                        &core.serialize().unwrap_or_default(),
+                                    );
+                                if !bios_ok {
+                                    eprintln!("slot: cable: the host runs another GBA BIOS");
+                                    self.shared.bios_mismatch.store(true, Ordering::Relaxed);
+                                } else {
+                                    match core.unserialize(&state) {
+                                        Ok(()) => {
+                                            // Loading another device's state invalidates
+                                            // RetroAchievements Hardcore and shifts RAM, so drop
+                                            // to softcore and re-baseline delta memory.
+                                            if let Some(tr) = tracker.as_mut() {
+                                                tr.softcore(core.as_mut());
+                                                tr.reset(core.as_mut());
+                                            }
+                                            if c.lockstep_session() && c.primed() {
+                                                let target =
+                                                    state_frame.unwrap_or_else(|| c.frame());
+                                                eprintln!(
+                                                    "slot: netplay: restored {} bytes at frame {}, resuming in lockstep",
+                                                    state.len(),
+                                                    target,
+                                                );
+                                                c.finish_resync(target);
+                                                t.send(
+                                                    NETPACKET_RELIABLE,
+                                                    &cable::resync_ack_packet(target),
+                                                );
+                                            } else {
+                                                if let Some(target) = state_frame {
+                                                    if target > 0 {
+                                                        c.finish_resync(target);
+                                                    }
+                                                }
+                                                eprintln!(
+                                                    "slot: {}: restored {} bytes at frame {}, running the host's game",
+                                                    match c.lockstep_session() {
+                                                        true => "netplay",
+                                                        false => "cable",
+                                                    },
+                                                    state.len(),
+                                                    c.frame(),
+                                                );
+                                                c.prime();
+                                                t.send(NETPACKET_RELIABLE, &cable::ready_packet());
+                                            }
+                                        }
+                                        Err(e) => {
+                                            eprintln!("slot: cable: the state was refused: {e}");
+                                            if c.lockstep_session() {
+                                                self.fail_netplay(t.as_mut(), cable::Reject::State);
+                                            }
                                         }
                                     }
                                 }
                             }
+                        }
+                        if !t.is_closed() && !c.lost() {
+                            self.shared.link_lost.store(false, Ordering::Relaxed);
                         }
                     }
                     None => drain_transport(t.as_mut(), &link, MAX_LINK_PACKETS_PER_PRESENT),
@@ -1028,7 +1067,13 @@ impl Worker {
             let input = ButtonMask(self.shared.input.load(Ordering::Relaxed));
             ft::instant(ev::EMU_INPUT, i64::from(input.0));
             crate::latency::emu_frame(input.0);
-            core.set_sticks(0, unpack_sticks(self.shared.sticks.load(Ordering::Relaxed)));
+            // Cable/lockstep only exchanges digital button masks, never analog sticks:
+            // feeding local sticks into port 0 on either device would immediately diverge.
+            let sticks = match cable.is_some() {
+                true => [0; 4],
+                false => unpack_sticks(self.shared.sticks.load(Ordering::Relaxed)),
+            };
+            core.set_sticks(0, sticks);
             let mut span = 1u32;
             let ceiling = match speed {
                 Speed::Paused => 0,
@@ -1086,16 +1131,29 @@ impl Worker {
                     ft::instant(ev::EMU_FRAME_BEGAN, i64::from(ran));
                     match cable.as_mut() {
                         Some(c) => {
-                            if let Some(t) = transport.as_deref_mut() {
-                                t.send(NETPACKET_RELIABLE, &c.sample(input));
+                            if self.shared.netplay_fail.load(Ordering::Relaxed) != 0 {
+                                break;
+                            }
+                            let mut sampled = false;
+                            if c.can_sample() {
+                                if let Some(t) = transport.as_deref_mut() {
+                                    t.send(NETPACKET_RELIABLE, &c.sample(input));
+                                }
+                                sampled = true;
                             }
                             let waited = Instant::now();
                             let cable_wait_span = ft::span(ev::EMU_CABLE_WAIT, 0);
                             let ready = loop {
+                                if !sampled && c.can_sample() {
+                                    if let Some(t) = transport.as_deref_mut() {
+                                        t.send(NETPACKET_RELIABLE, &c.sample(input));
+                                    }
+                                    sampled = true;
+                                }
                                 if let Some(pair) = c.ready() {
                                     break Some(pair);
                                 }
-                                if began.elapsed() + cost.draw > budget {
+                                if c.has_control() || began.elapsed() + cost.draw > budget {
                                     break None;
                                 }
                                 if let Some(t) = transport.as_deref_mut() {
@@ -1106,12 +1164,15 @@ impl Worker {
                                 std::thread::sleep(Duration::from_micros(250));
                             };
                             drop(cable_wait_span);
-                            cable_wait += waited.elapsed();
+                            cable_stats.wait += waited.elapsed();
                             match ready {
                                 Some((p0, p1)) => {
                                     let _s = ft::span(ev::EMU_RUN_LINKED, 0);
                                     core.run_frame_linked(p0, p1);
                                     c.advance();
+                                    if !transport.as_ref().is_some_and(|t| t.is_closed()) {
+                                        self.shared.link_lost.store(false, Ordering::Relaxed);
+                                    }
                                     self.shared.linked.fetch_add(1, Ordering::Relaxed);
                                     // The two machines of a lockstep pair are this end's and the
                                     // peer's: now and then each sums its own memory and the two
@@ -1133,12 +1194,12 @@ impl Worker {
                                     }
                                 }
                                 None => {
-                                    cable_stalls += 1;
+                                    cable_stats.stalls += 1;
                                     c.stall();
-                                    self.shared.link_lost.store(
-                                        c.stalled() >= cable::QUIET_FRAMES,
-                                        Ordering::Relaxed,
-                                    );
+                                    let closed = transport.as_ref().is_some_and(|t| t.is_closed());
+                                    self.shared
+                                        .link_lost
+                                        .store(closed || c.lost(), Ordering::Relaxed);
                                     break;
                                 }
                             }
@@ -1201,15 +1262,15 @@ impl Worker {
                     ft::counter(ev::EMU_COST_DRAW_NS, cost.draw.as_nanos() as i64);
                 }
                 if cable.is_some() {
-                    cable_presents += 1;
-                    cable_core += core_time;
-                    if cable_said.elapsed() >= Duration::from_secs(5) {
-                        let secs = cable_said.elapsed().as_secs_f32();
+                    cable_stats.presents += 1;
+                    cable_stats.core += core_time;
+                    if cable_stats.said.elapsed() >= Duration::from_secs(5) {
+                        let secs = cable_stats.said.elapsed().as_secs_f32();
                         let (fps, core_ms, wait_ms, present_ms) = (
-                            (cable_presents - cable_stalls) as f32 / secs,
-                            cable_core.as_secs_f32() * 1000.0 / cable_presents as f32,
-                            cable_wait.as_secs_f32() * 1000.0 / cable_presents as f32,
-                            secs * 1000.0 / cable_presents as f32,
+                            cable_stats.presents.saturating_sub(cable_stats.stalls) as f32 / secs,
+                            cable_stats.core.as_secs_f32() * 1000.0 / cable_stats.presents as f32,
+                            cable_stats.wait.as_secs_f32() * 1000.0 / cable_stats.presents as f32,
+                            secs * 1000.0 / cable_stats.presents as f32,
                         );
                         let lockstep = cable.as_ref().is_some_and(Cable::lockstep_session);
                         let (checks, resyncs) =
@@ -1220,20 +1281,16 @@ impl Worker {
                             // the checks made and the times a drift was put right.
                             true => eprintln!(
                                 "slot: netplay: {} presents, {} stalled, {fps:.1} fps, {core_ms:.1} ms core ({wait_ms:.1} ms waiting) of {present_ms:.1} ms present, {} frames linked, {checks} desync checks, {resyncs} resyncs",
-                                cable_presents,
-                                cable_stalls,
+                                cable_stats.presents,
+                                cable_stats.stalls,
                                 self.shared.linked.load(Ordering::Relaxed),
                             ),
                             false => eprintln!(
                                 "slot: cable: {} presents, {} stalled, {fps:.1} fps, {core_ms:.1} ms core ({wait_ms:.1} ms waiting) of {present_ms:.1} ms present",
-                                cable_presents, cable_stalls,
+                                cable_stats.presents, cable_stats.stalls,
                             ),
                         }
-                        cable_presents = 0;
-                        cable_stalls = 0;
-                        cable_core = Duration::ZERO;
-                        cable_wait = Duration::ZERO;
-                        cable_said = Instant::now();
+                        cable_stats.reset();
                     }
                 }
                 fast_span = Some((began, core_time));
@@ -1396,6 +1453,7 @@ impl Worker {
                                     &rom,
                                     &mut transport,
                                     &mut cable,
+                                    &mut cable_stats,
                                     &link,
                                 );
                             }
@@ -1440,7 +1498,7 @@ impl Worker {
         }
     }
 
-    /// A command as the loop takes it, with the tracker for those that are its.
+    /// A command as the loop takes it, with the tracker and session stats for those that are theirs.
     #[allow(clippy::too_many_arguments)]
     fn command(
         &self,
@@ -1450,6 +1508,7 @@ impl Worker {
         rom: &Path,
         transport: &mut Option<Box<dyn LinkChannel>>,
         cable: &mut Option<Cable>,
+        cable_stats: &mut CableStats,
         link: &Link,
     ) {
         match cmd {
@@ -1470,6 +1529,22 @@ impl Worker {
                 self.apply(cmd, core, rom, transport, cable, link);
                 if let Some(t) = tracker {
                     t.reset(core);
+                }
+            }
+            Cmd::BeginCable(..) => {
+                cable_stats.reset();
+                self.apply(cmd, core, rom, transport, cable, link);
+            }
+            Cmd::EndLink => {
+                let was_cable = cable.is_some();
+                cable_stats.reset();
+                self.apply(cmd, core, rom, transport, cable, link);
+                // Achievements paused while linked; re-baseline delta memory on both ends so
+                // resuming does not compare RAM from before the session against current RAM.
+                if was_cable {
+                    if let Some(t) = tracker {
+                        t.reset(core);
+                    }
                 }
             }
             cmd => self.apply(cmd, core, rom, transport, cable, link),
@@ -1527,6 +1602,8 @@ impl Worker {
             }
             Cmd::BeginCable(play, t) => {
                 self.clear_link_flags();
+                core.set_sticks(0, [0; 4]);
+                core.set_sticks(1, [0; 4]);
                 let mut wire = t;
                 let mut c = match play {
                     LinkPlay::CoreLink => Cable::new(0),
@@ -1538,7 +1615,9 @@ impl Worker {
                     LinkPlay::CoreLink => {}
                     // mGBA runs both machines itself, so its state is the pair of them and goes
                     // over as it is, the moment the session starts.
-                    LinkPlay::Paired { player: 0 } => send_state(core, wire.as_mut(), "cable"),
+                    LinkPlay::Paired { player: 0 } => {
+                        let _ = send_state(core, wire.as_mut(), None, "cable");
+                    }
                     LinkPlay::Paired { .. } => {}
                     LinkPlay::Lockstep { .. } => {
                         // Two copies of one core: the second port is the other device's pad,
@@ -1594,12 +1673,26 @@ impl Worker {
         }
     }
 
-    /// Puts the flags a session raises back for the next one.
+    /// Puts the flags and counters a session raises back for the next one.
     fn clear_link_flags(&self) {
         self.shared.link_lost.store(false, Ordering::Relaxed);
         self.shared.peer_ended.store(false, Ordering::Relaxed);
         self.shared.bios_mismatch.store(false, Ordering::Relaxed);
         self.shared.netplay_fail.store(0, Ordering::Relaxed);
+        self.shared.linked.store(0, Ordering::Relaxed);
+        self.shared.netplay_resyncs.store(0, Ordering::Relaxed);
+    }
+
+    /// Records the first fatal netplay refusal and notifies the peer so both ends show the
+    /// right toast rather than a generic disconnect.
+    fn fail_netplay(&self, wire: &mut dyn LinkChannel, reject: cable::Reject) {
+        if self.shared.netplay_fail.load(Ordering::Relaxed) == 0 {
+            eprintln!("slot: netplay: refused: {reject:?}");
+            wire.send(NETPACKET_RELIABLE, &cable::reject_packet(reject));
+            self.shared
+                .netplay_fail
+                .store(reject.code(), Ordering::Relaxed);
+        }
     }
 
     fn frame_done(&self, served: u64) {
@@ -1725,18 +1818,55 @@ fn flush_outbound(transport: &mut Option<Box<dyn LinkChannel>>, link: &Link) {
     }
 }
 
+struct CableStats {
+    presents: u32,
+    stalls: u32,
+    said: Instant,
+    core: Duration,
+    wait: Duration,
+}
+
+impl CableStats {
+    fn new() -> Self {
+        CableStats {
+            presents: 0,
+            stalls: 0,
+            said: Instant::now(),
+            core: Duration::ZERO,
+            wait: Duration::ZERO,
+        }
+    }
+
+    fn reset(&mut self) {
+        *self = Self::new();
+    }
+}
+
 /// Puts this end's machine on the wire for the joiner to carry on from, in chunks. `who` names
 /// the session in the log: "cable" for mGBA's own pair of machines, "netplay" for the lockstep
-/// one that is two copies of a core.
-fn send_state(core: &mut dyn RetroCore, wire: &mut dyn LinkChannel, who: &str) {
+/// one that is two copies of a core. Returns `false` if the core refused to serialize.
+fn send_state(
+    core: &mut dyn RetroCore,
+    wire: &mut dyn LinkChannel,
+    frame: Option<u64>,
+    who: &str,
+) -> bool {
     match core.serialize() {
         Ok(state) => {
             eprintln!("slot: {who}: sending {} bytes of state", state.len());
-            for p in cable::state_packets(&state) {
+            let packets = match frame {
+                Some(f) => cable::state_packets_at(f, &state),
+                None => cable::state_packets(&state),
+            };
+            for p in packets {
                 wire.send(NETPACKET_RELIABLE, &p);
             }
+            true
         }
-        Err(e) => eprintln!("slot: {who}: the core would not serialize: {e}"),
+        Err(e) => {
+            eprintln!("slot: {who}: the core would not serialize: {e}");
+            false
+        }
     }
 }
 

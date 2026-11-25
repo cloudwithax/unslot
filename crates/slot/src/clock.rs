@@ -34,10 +34,14 @@ const RETRY: Millis = 5 * 60 * 1000;
 /// How long a try may be out before it is given up on and tried again later.
 const ASK_TIMEOUT: Millis = 30 * 1000;
 
-/// Where the time comes from: any HTTP reply carries a `Date`, and the GitHub API, which the
-/// updater already talks to, always answers.
-const TIME_URL: &str = "https://api.github.com/";
-/// A name of our own, since GitHub turns away a request that gives none.
+/// Where the time comes from: plain HTTP so a clock that lay dead across a TLS certificate
+/// rotation does not reject the server's certificate before it can correct itself. Tried in order
+/// in case one host is blocked or unreachable.
+const TIME_URLS: &[&str] = &[
+    "http://connectivitycheck.gstatic.com/generate_204",
+    "http://captive.apple.com/hotspot-detect.html",
+];
+/// A name of our own for the HTTP request.
 const USER_AGENT: &str = "unslot";
 
 const DAY: i64 = 86_400;
@@ -268,6 +272,10 @@ impl Keep {
 /// and any status will do: every reply carries them, and only a network that cannot be reached
 /// gives none.
 fn date_over_http() -> Option<i64> {
+    TIME_URLS.iter().find_map(|url| date_from_url(url))
+}
+
+fn date_from_url(url: &str) -> Option<i64> {
     let out = Command::new("curl")
         .args([
             "-sS",
@@ -279,7 +287,7 @@ fn date_over_http() -> Option<i64> {
             "-A",
             USER_AGENT,
         ])
-        .arg(TIME_URL)
+        .arg(url)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
@@ -326,11 +334,31 @@ fn http_date(text: &str) -> Option<i64> {
     let hh: i64 = hms.next()?.parse().ok()?;
     let mm: i64 = hms.next()?.parse().ok()?;
     let ss: i64 = hms.next()?.parse().ok()?;
-    if !(1..=31).contains(&day) || !(0..24).contains(&hh) || !(0..60).contains(&mm) {
+    if !(2020..=2100).contains(&year)
+        || !(1..=31).contains(&day)
+        || !(0..24).contains(&hh)
+        || !(0..60).contains(&mm)
+    {
         return None;
     }
     if !(0..61).contains(&ss) {
         return None;
     }
     Some(days_from_civil(year, month, day) * DAY + hh * 3600 + mm * 60 + ss)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn time_urls_use_plain_http_so_an_old_clock_never_deadlocks_tls() {
+        assert!(TIME_URLS.len() >= 2);
+        for url in TIME_URLS {
+            assert!(
+                url.starts_with("http://"),
+                "clock recovery URL must not require TLS: {url}"
+            );
+        }
+    }
 }

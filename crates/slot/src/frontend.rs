@@ -85,9 +85,9 @@ pub struct Frontend {
     rebuild_faces: RebuildFaces,
     link_art: LinkArtBuilder,
     link_art_done: bool,
-    core_asked: Option<String>,
+    core_asked: Option<(Console, String)>,
     core_tex: CoreTextures,
-    core_built: Option<String>,
+    core_built: Option<(Console, String)>,
     undo_tex: Option<TexId>,
     switcher: Switcher,
     fps: FpsCounter,
@@ -1056,7 +1056,17 @@ impl Frontend {
         let dt = self.last.elapsed().as_secs_f32();
         self.last = Instant::now();
         let _update = ft::span(ev::SESSION_UPDATE, 0);
+        self.sync_link_recovery();
         self.session.update(dt);
+        self.sync_link_recovery();
+    }
+
+    /// Clears a transient link-loss countdown on the app whenever the emulator reports the peer
+    /// back, keeping `app` in sync with `EmuHandle::link_lost`.
+    fn sync_link_recovery(&mut self) {
+        if self.session.app().link_active() && self.session.emu().is_some_and(|e| !e.link_lost()) {
+            self.session.app_mut().peer_back();
+        }
     }
 
     pub fn app(&self) -> &crate::app::App {
@@ -1077,7 +1087,9 @@ impl Frontend {
             .set_menu_dpad_display(input.menu_dpad_display());
         self.session.set_sticks(input.sticks());
         self.session.feed(events, now);
+        self.sync_link_recovery();
         self.session.update(dt);
+        self.sync_link_recovery();
     }
 
     fn now(&self) -> Millis {
@@ -1718,28 +1730,39 @@ struct CoreTextures {
     shell: Option<TexId>,
 }
 
+fn request_core_faces(
+    app: &App,
+    builder: &FaceBuilder,
+    asked: &mut Option<(Console, String)>,
+    built: &mut Option<(Console, String)>,
+) -> Option<(Console, String)> {
+    let highlighted = app.selected_cart().map(|c| (c.platform, c.stem.clone()));
+    if highlighted.is_some() && *asked != highlighted {
+        if let Some(cart) = app.selected_cart() {
+            builder.request(cart.clone());
+        }
+        *asked = highlighted.clone();
+        *built = None;
+    }
+    highlighted
+}
+
 fn sync_core_picker(
     app: &mut App,
     compositor: &mut Compositor,
     builder: &FaceBuilder,
-    asked: &mut Option<String>,
+    asked: &mut Option<(Console, String)>,
     tex: &mut CoreTextures,
-    built: &mut Option<String>,
+    built: &mut Option<(Console, String)>,
 ) {
-    let highlighted = app.selected_stem().map(str::to_string);
-    if highlighted.is_some() && *asked != highlighted {
-        if let Some(cart) = app
-            .carts()
-            .find(|c| highlighted.as_deref() == Some(c.stem.as_str()))
-        {
-            builder.request(cart.clone());
-        }
-        *asked = highlighted.clone();
-    }
+    let highlighted = request_core_faces(app, builder, asked, built);
     let Some(faces) = builder.take() else {
         return;
     };
-    if highlighted.as_deref() != Some(faces.stem.as_str()) || *built == highlighted {
+    let Some((platform, stem)) = &highlighted else {
+        return;
+    };
+    if faces.platform != *platform || *stem != faces.stem || *built == highlighted {
         return;
     }
     let interior_id = upload_rgba(
@@ -1782,7 +1805,7 @@ fn sync_core_picker(
         );
         app.set_spin_faces(faces.stem.clone(), disc, shell);
     }
-    *built = Some(faces.stem);
+    *built = Some((*platform, faces.stem));
 }
 
 #[derive(Default)]
@@ -2015,4 +2038,69 @@ fn quick_label_rows() -> (Vec<QuickRow>, Vec<usize>) {
         )
         .collect();
     (unique, of)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use slot_input::{Action, Btn};
+    use slot_store::Cart;
+    use std::path::PathBuf;
+
+    fn cart(platform: Console, stem: &str) -> Cart {
+        Cart {
+            platform,
+            stem: stem.to_string(),
+            rom: PathBuf::from(format!("Games/{}/{stem}.iso", platform.dir_name())),
+            label: None,
+            title: String::new(),
+            code: String::new(),
+            shell: None,
+        }
+    }
+
+    #[test]
+    fn duplicate_stem_on_ps1_does_not_suppress_psp_umd_spin_faces() {
+        let mut app = App::new(vec![
+            cart(Console::PlayStation, "Final Fantasy Tactics"),
+            cart(Console::Psp, "Final Fantasy Tactics"),
+        ]);
+        let builder = FaceBuilder::spawn();
+        let mut asked = None;
+        let mut built = None;
+
+        let ps1 = request_core_faces(&app, &builder, &mut asked, &mut built);
+        assert_eq!(
+            ps1,
+            Some((Console::PlayStation, "Final Fantasy Tactics".into()))
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let ps1_faces = loop {
+            if let Some(f) = builder.take() {
+                break f;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for PS1 faces");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert!(ps1_faces.spin.is_none());
+        built = ps1;
+
+        // Switching to PSP with the identical stem must re-request the PSP cart and build UMD spin.
+        app.apply(Action::GbaDown(Btn::R1));
+        let psp = request_core_faces(&app, &builder, &mut asked, &mut built);
+        assert_eq!(psp, Some((Console::Psp, "Final Fantasy Tactics".into())));
+        assert_eq!(built, None);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let psp_faces = loop {
+            if let Some(f) = builder.take() {
+                break f;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for PSP faces");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert!(
+            psp_faces.spin.is_some(),
+            "PSP cart with same stem as PS1 cart did not produce UMD spin faces"
+        );
+    }
 }
