@@ -108,11 +108,11 @@ impl Toast {
             Toast::NoBios => "BIOS missing",
             Toast::DpadStickOn => "D-Pad: Left Stick",
             Toast::DpadStickOff => "D-Pad: D-Pad",
-            Toast::SlotMismatch => "The other device runs another unslot",
-            Toast::CoreMismatch => "The other device runs another core",
-            Toast::GameMismatch => "The other device plays another game",
-            Toast::GameRefused => "This core will not take the host's game",
-            Toast::LinkDrifted => "The two games drifted apart",
+            Toast::SlotMismatch => "Unslot builds differ",
+            Toast::CoreMismatch => "Core does not match",
+            Toast::GameMismatch => "Game does not match",
+            Toast::GameRefused => "Core refuses the game",
+            Toast::LinkDrifted => "Games drifted apart",
             Toast::Palette(p) => p.label(),
         }
     }
