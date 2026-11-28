@@ -1,5 +1,9 @@
 # Changelog
 
+## v2.18.1
+
+- **RetroShelf linking & device slug fixes**: `POST /api/syncClient/completeLink` now sends a supported RetroShelf `platform` value (`nextui` on TrimUI A133P and `anbernic` on H700, identifying unslot in `metadata`) instead of `"linux"`, which RetroShelf rejected with `Input validation failed`. Also added `trimui-brick-pro` (`brickpro`) and `trimui-smart-pro` (`smartpro`) slugs, fixed the canonical Anbernic slugs for RG34XX SP / RG SP (`anbernic-rg-34xxsp`), RG35XX Pro (`anbernic-rg35xx-pro`), RG40XX H (`anbernic-rg-40xxh`) and RG40XX V (`anbernic-rg-40xxv`), and dropped unprovable wall-clock `ageSeconds` and undocumented `hasMore` from `syncSessions`.
+
 ## v2.18.0
 
 - **Hardware S3 deep sleep + RTC auto power-off on TrimUI A133P**: while sleeping on the Brick, Brick Pro and Smart Pro, `slot` releases ALSA, touches `/tmp/system_suspend`, programs `/sys/class/rtc/rtc0/wakealarm` for the configured `Power Off After` timer (or clears it when set to `Never`) and enters hardware Suspend-to-RAM (`mem`), retrying/quiescing `wlan0` if `xradio_wlan` reports `EBUSY`. An RTC alarm wakes the handheld silently (backlight off), saves emulator state/playtime to the card and powers off cleanly; a Power press wakes straight back into the game with a 600 ms power-tap grace window, and non-power wakes (such as plugging in USB) return quietly to sleep.

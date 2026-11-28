@@ -111,30 +111,50 @@ fn ensure_fingerprint(root: &Path, conf: &mut Conf) -> String {
     fp
 }
 
-/// Maps BaseOS/TrimUI device target names to RetroShelf's device slugs.
-pub fn device_slug() -> Option<&'static str> {
-    let target = crate::baseos::var("BASEOS_TARGET")
-        .or_else(|| crate::baseos::var("BASEOS_MODEL"))
-        .unwrap_or_default()
-        .to_ascii_lowercase();
+/// RetroShelf's `completeLink` `platform` enum only accepts known CFW/OS keys:
+/// `onionos`, `knulli`, `muos`, `rocknix`, `android`, `spruceos`, `batocera`,
+/// `steamos`, `nextui`, `anbernic`. Pick the matching family for this chip while
+/// identifying unslot in `metadata`.
+pub fn platform_id() -> &'static str {
+    if crate::pak::CHIP == "a133p" {
+        "nextui"
+    } else {
+        "anbernic"
+    }
+}
+
+/// Maps BaseOS/TrimUI device target names to RetroShelf's canonical device slugs.
+pub fn device_slug_for(target: &str) -> Option<&'static str> {
+    let target = target.trim().to_ascii_lowercase();
     let slug = match target.as_str() {
         "rg28xx" => "anbernic-rg-28xx",
         "rg34xx" => "anbernic-rg-34xx",
-        "rg34xxsp" => "anbernic-rg-34xx-sp",
+        "rg34xxsp" | "rgsp" => "anbernic-rg-34xxsp",
         "rg35xx2024" => "anbernic-rg-35xx-2024",
         "rg35xxh" => "anbernic-rg-35xx-h",
         "rg35xxplus" => "anbernic-rg-35xx-plus",
-        "rg35xxpro" => "anbernic-rg-35xx-pro",
+        "rg35xxpro" => "anbernic-rg35xx-pro",
         "rg35xxsp" => "anbernic-rg-35xx-sp",
-        "rg40xxh" => "anbernic-rg-40xx-h",
-        "rg40xxv" => "anbernic-rg-40xx-v",
+        "rg40xxh" => "anbernic-rg-40xxh",
+        "rg40xxv" => "anbernic-rg-40xxv",
         "rgcubexx" => "anbernic-rg-cube-xx",
-        "brick" | "trimui-brick" | "tg3040" => "trimui-brick",
-        "tsp" | "trimui-smart-pro" | "tg5040" => "trimui-smart-pro",
+        "brickpro" | "trimui-brick-pro" | "trimui brick pro" => "trimui-brick-pro",
+        "brick" | "trimui-brick" | "trimui brick" | "tg3040" => "trimui-brick",
+        "smartpro" | "tsp" | "trimui-smart-pro" | "trimui smart pro" | "tg5040" => {
+            "trimui-smart-pro"
+        }
         _ if crate::pak::CHIP == "a133p" => "trimui-brick",
         _ => return None,
     };
     Some(slug)
+}
+
+/// Maps BaseOS/TrimUI device target names to RetroShelf's device slugs.
+pub fn device_slug() -> Option<&'static str> {
+    let target = crate::baseos::var("BASEOS_TARGET")
+        .or_else(|| crate::baseos::var("BASEOS_MODEL"))
+        .unwrap_or_default();
+    device_slug_for(&target)
 }
 
 /// Maps an unslot `Platform` to a RetroShelf `platformHint` string.
@@ -296,7 +316,14 @@ fn post_json(http: &mut dyn Http, req: &Req) -> Result<Value, String> {
         200..=299 => {
             serde_json::from_slice(&body).map_err(|e| format!("RetroShelf answered oddly: {e}"))
         }
-        _ => Err(api_error(code, &body)),
+        _ => {
+            eprintln!(
+                "slot: retroshelf: HTTP {code} from {}: {}",
+                req.url,
+                String::from_utf8_lossy(&body)
+            );
+            Err(api_error(code, &body))
+        }
     }
 }
 
@@ -382,13 +409,17 @@ pub fn complete_link(
     fingerprint: &str,
     slug: Option<&str>,
 ) -> Result<String, String> {
+    let display_name = match name.trim() {
+        "" => "unslot",
+        n => n,
+    };
     let mut body = json!({
-        "name": name,
-        "platform": "linux",
+        "name": display_name,
+        "platform": platform_id(),
         "fingerprint": fingerprint,
         "metadata": {
             "cfw": "unslot",
-            "osVersion": crate::build_info::Build::current().version,
+            "version": crate::build_info::Build::current().version,
         },
     });
     if let Some(slug) = slug {
@@ -434,7 +465,7 @@ fn rom_md5(root: &Path, rom_path: &str) -> Option<String> {
     )
 }
 
-fn session_json(root: &Path, rec: &SessionRecord, now: i64) -> Value {
+fn session_json(root: &Path, rec: &SessionRecord) -> Value {
     let rom_path = if rec.rom_path.starts_with('/') {
         rec.rom_path.clone()
     } else {
@@ -443,16 +474,12 @@ fn session_json(root: &Path, rec: &SessionRecord, now: i64) -> Value {
     let hint = platform_from_dir(&rec.platform)
         .map(platform_hint)
         .unwrap_or(rec.platform.as_str());
-    let age = now
-        .saturating_sub(rec.played_at + rec.duration as i64)
-        .max(0);
     let mut obj = json!({
         "romPath": rom_path,
         "romName": rec.rom_name,
         "duration": rec.duration,
         "devicePlayedAt": rec.played_at,
         "platformHint": hint,
-        "ageSeconds": age,
     });
     if let Some(hash) = rom_md5(root, &rec.rom_path) {
         obj["romHash"] = json!(hash);
@@ -481,18 +508,15 @@ pub fn sync_pending(
         return Ok(SyncOutcome::default());
     }
     let mut total = SyncOutcome::default();
-    let chunks: Vec<&[SessionRecord]> = pending.chunks(BATCH).collect();
-    for (idx, chunk) in chunks.iter().enumerate() {
+    for chunk in pending.chunks(BATCH) {
         let now = now_unix();
-        let sessions: Vec<Value> = chunk.iter().map(|r| session_json(root, r, now)).collect();
-        let has_more = idx + 1 < chunks.len();
+        let sessions: Vec<Value> = chunk.iter().map(|r| session_json(root, r)).collect();
         let req = post(
             format!("{base}/api/syncClient/syncSessions"),
             Some(&conf.token),
             json!({
                 "syncClientId": conf.client_id,
                 "sessions": sessions,
-                "hasMore": has_more,
                 "deviceNow": now,
             }),
         );
@@ -866,6 +890,20 @@ mod tests {
         .unwrap();
         assert_eq!(cid, "cid-42");
 
+        let (_, link_body) = http.requests.last().unwrap();
+        let valid_platforms = [
+            "onionos", "knulli", "muos", "rocknix", "android", "spruceos", "batocera", "steamos",
+            "nextui", "anbernic",
+        ];
+        assert!(
+            valid_platforms.contains(&link_body["platform"].as_str().unwrap_or("")),
+            "completeLink platform {:?} must be in RetroShelf's enum",
+            link_body["platform"]
+        );
+        assert_eq!(link_body["name"], "my-sp");
+        assert_eq!(link_body["deviceSlug"], "anbernic-rg-35xx-sp");
+        assert_eq!(link_body["metadata"]["cfw"], "unslot");
+
         let conf = Conf {
             token: "tok-xyz".into(),
             client_id: cid,
@@ -881,17 +919,36 @@ mod tests {
         // Verify payload fields sent to RetroShelf.
         let (_, sent) = http.requests.last().unwrap();
         assert_eq!(sent["syncClientId"], "cid-42");
+        assert!(sent.get("hasMore").is_none());
         let s0 = &sent["sessions"][0];
         assert_eq!(s0["romPath"], "/Games/GBA/Emerald.gba");
         assert_eq!(s0["romName"], "Emerald.gba");
         assert_eq!(s0["platformHint"], "GBA");
         assert_eq!(s0["duration"], 600);
         assert_eq!(s0["devicePlayedAt"], 1700000000);
+        assert!(s0.get("ageSeconds").is_none());
         assert_eq!(s0["romHash"].as_str().unwrap().len(), 32);
 
         // Session is now marked synced; second sync is a no-op.
         assert_eq!(PlaytimeStore::read(d.path()).pending_count(), 0);
         let out2 = sync_pending(&mut http, BASE_URL, &conf, d.path()).unwrap();
         assert_eq!(out2.submitted, 0);
+    }
+
+    #[test]
+    fn device_slugs_match_retroshelf_catalog() {
+        assert_eq!(device_slug_for("brickpro"), Some("trimui-brick-pro"));
+        assert_eq!(
+            device_slug_for("Trimui Brick Pro"),
+            Some("trimui-brick-pro")
+        );
+        assert_eq!(device_slug_for("brick"), Some("trimui-brick"));
+        assert_eq!(device_slug_for("smartpro"), Some("trimui-smart-pro"));
+        assert_eq!(device_slug_for("rg34xxsp"), Some("anbernic-rg-34xxsp"));
+        assert_eq!(device_slug_for("rgsp"), Some("anbernic-rg-34xxsp"));
+        assert_eq!(device_slug_for("rg35xxpro"), Some("anbernic-rg35xx-pro"));
+        assert_eq!(device_slug_for("rg40xxh"), Some("anbernic-rg-40xxh"));
+        assert_eq!(device_slug_for("rg40xxv"), Some("anbernic-rg-40xxv"));
+        assert_eq!(device_slug_for("rgcubexx"), Some("anbernic-rg-cube-xx"));
     }
 }

@@ -1,11 +1,7 @@
 ## Changes
 
-- **Playtime & RetroShelf**: automatic local playtime tracking across every system (shown on the shelf and in a new **Playtime** screen with sort modes and jump-to-game), plus optional QR-linked sync with [RetroShelf](https://retroshelf.org).
-- **Dedicated Built-in App Screens & NES-Grey App Carts**: **Files** (full file manager with copy/cut/paste/rename/delete/new folder), **Gallery** (4×3 thumbnail grid + video player bar), **Books & Manuals** (6×2 cover shelf + paper reader) and **Music** (now-playing pane with cover art & tags), with redesigned NES-grey icon carts on the Apps shelf.
-- **TrimUI A133P S3 Deep Sleep + RTC Auto Power-Off**: hardware Suspend-to-RAM (`mem`) with `/sys/class/rtc/rtc0/wakealarm` timed save-and-power-off, instant Power-button wake, and `xradio_wlan` quiesce retry.
-- **Flicker-Free, Fast PSP & DS**: fixed PowerVR `/dev/fb0` flashing in PPSSPP via offscreen `EGLPbufferSurface`, moved PPSSPP & DraStic savestate exchange to RAM tmpfs, and added direct `--state=` preloading on PPSSPP (cutting Brick Pro PSP launch from ~4.4 s to ~1.3 s and exit from ~3.5 s to ~0.44 s).
-- **Exact Content Frame Rate & Hide Any Shelf**: every core runs at its exact native refresh rate by default (fixing fast/sharp audio), and any shelf (including Apps and Ports) can now be hidden or shown with `X` under Settings → Screen.
-- **Fixes & Improvements**: PlayStation memory cards fixed (#3), PICO-8 30 FPS input latching & Splore fixes (#6), overlays packaging/deploy checks (#7), configurable ScreenScraper artwork `region=` (#8), Upload from Phone any file/folder + Sort for Me, iOS/iPadOS writable Samba shares, PortMaster launcher hardening, and hung-core recovery.
+- **RetroShelf linking & sync fix**: fixed `Input validation failed` when linking a handheld to [RetroShelf](https://retroshelf.org) (`completeLink` now sends RetroShelf's supported `platform` values — `nextui` on TrimUI A133P and `anbernic` on H700 — with unslot in `metadata`), fixed canonical device slugs for TrimUI Brick Pro / Smart Pro and Anbernic RG34XX SP / RG35XX Pro / RG40XX H & V, and cleaned up `syncSessions` payloads.
+- Includes everything from `v2.18.0` (Playtime & RetroShelf, dedicated built-in app screens & NES-grey app carts, TrimUI A133P S3 deep sleep + RTC auto power-off, flicker-free fast PSP & DS, exact content frame rate, hideable shelves, and PICO-8 / PS1 / PortMaster / ScreenScraper fixes).
 
 The full list is in [CHANGELOG.md](https://github.com/cloudwithax/unslot/blob/$TAG/CHANGELOG.md).
 
