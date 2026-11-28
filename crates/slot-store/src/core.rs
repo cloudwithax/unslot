@@ -415,6 +415,9 @@ impl Core {
     /// frame from the same state stay together. Left out: the cores that draw with the GPU or
     /// run in a thread of their own, the computers a second pad cannot drive, the systems with
     /// one controller, and the Game Boy family's cores, which link inside the core itself.
+    /// PCSX ReARMed is left out too: its DynaRec runs a block in the interpreter while a thread
+    /// of its own compiles it, so how far the two machines get in a frame hangs on the clock,
+    /// and two H700s parted again within seconds of every resync.
     pub fn netplay(self) -> bool {
         matches!(
             self,
@@ -425,7 +428,6 @@ impl Core {
                 | Core::MednafenPceFast
                 | Core::MednafenPce
                 | Core::MednafenSupergrafx
-                | Core::PcsxRearmed
                 | Core::Fbneo
                 | Core::Mame2003Plus
                 | Core::Mame2003

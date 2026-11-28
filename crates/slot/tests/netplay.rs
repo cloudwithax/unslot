@@ -78,7 +78,6 @@ fn every_system_slot_can_link_is_a_console_with_a_second_controller() {
             "Sega Genesis",
             "Sega Master System",
             "PC Engine",
-            "PlayStation",
             "Arcade",
             "CPS-1",
             "CPS-2",
@@ -153,7 +152,7 @@ fn a_system_links_only_on_a_core_that_can_be_stepped() {
     assert!(Platform::Nes.netplay(Core::Fceumm));
     assert!(Platform::Genesis.netplay(Core::GenesisPlusGx));
     assert!(Platform::SegaCd.netplay(Core::Picodrive));
-    assert!(Platform::PlayStation.netplay(Core::PcsxRearmed));
+    assert!(Platform::Sega32x.netplay(Core::Picodrive));
     assert!(Platform::NeoGeo.netplay(Core::Fbneo));
     assert!(Platform::ColecoVision.netplay(Core::Gearcoleco));
 
@@ -168,7 +167,9 @@ fn a_system_links_only_on_a_core_that_can_be_stepped() {
         (Platform::MasterSystem, Core::Smsplus),
         (Platform::Arcade, Core::Mame2010),
         (Platform::Cps1, Core::Fbalpha2012Cps1),
+        (Platform::PlayStation, Core::PcsxRearmed),
         (Platform::PlayStation, Core::Swanstation),
+        (Platform::Genesis, Core::Picodrive),
         (Platform::ColecoVision, Core::Bluemsx),
         (Platform::Snes, Core::Mgba),
     ] {
@@ -234,12 +235,20 @@ fn a_system_whose_core_cannot_be_stepped_says_there_is_no_link() {
     for (dir, ext, stem, platform, core) in [
         ("NES", "nes", "Mario", Platform::Nes, Core::Nestopia),
         ("MD", "md", "Sonic", Platform::Genesis, Core::Clownmdemu),
+        ("MD", "md", "Sonic", Platform::Genesis, Core::Picodrive),
         (
             "PS",
             "cue",
             "Ridge",
             Platform::PlayStation,
             Core::Swanstation,
+        ),
+        (
+            "PS",
+            "cue",
+            "Ridge",
+            Platform::PlayStation,
+            Core::PcsxRearmed,
         ),
         ("SNES", "sfc", "Zelda", Platform::Snes, Core::Mgba),
     ] {

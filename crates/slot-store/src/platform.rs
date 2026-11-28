@@ -298,7 +298,6 @@ const SPECS: [Spec; Platform::COUNT] = [
         triggers: true,
         turbo: false,
         rewind: false,
-        netplay: true,
         ..CONSOLE
     },    Spec {
         name: "Arcade",
@@ -878,9 +877,12 @@ impl Platform {
     /// Whether two of these can play over the wireless link on `core`, as two machines stepped
     /// together with one pad each. Both sides have to agree: the system needs a second
     /// controller to give the joiner, and the core has to be one that can be stepped in lockstep
-    /// (see `Core::netplay`).
+    /// (see `Core::netplay`). PicoDrive steps a 32X game in lockstep, but its Genesis games part
+    /// again after every resync, so a Genesis links on Genesis Plus GX alone.
     pub fn netplay(self, core: Core) -> bool {
-        self.spec().netplay && core.netplay()
+        self.spec().netplay
+            && core.netplay()
+            && !(self == Platform::Genesis && core == Core::Picodrive)
     }
 }
 
