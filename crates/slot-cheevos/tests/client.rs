@@ -199,6 +199,54 @@ fn dropping_with_a_request_in_flight_does_not_crash() {
 }
 
 #[test]
+fn a_game_still_loading_when_dropped_is_not_carried_on_with() {
+    // Holds the game's achievements back until the test lets them go.
+    struct Held {
+        release: OneRelease,
+        asked: Mutex<std::sync::mpsc::Sender<()>>,
+        go: Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+    impl Http for Held {
+        fn send(&self, request: &HttpRequest) -> Result<(u16, Vec<u8>), String> {
+            let post = request.post.clone().unwrap_or_default();
+            if post.starts_with("r=achievementsets") {
+                self.asked.lock().unwrap().send(()).unwrap();
+                self.go.lock().unwrap().recv().unwrap();
+            }
+            self.release.send(request)
+        }
+    }
+    let (asked, on_ask) = std::sync::mpsc::channel();
+    let (go, on_go) = std::sync::mpsc::channel();
+    let held = Arc::new(Held {
+        release: OneRelease {
+            every_hash: true,
+            ..Default::default()
+        },
+        asked: Mutex::new(asked),
+        go: Mutex::new(on_go),
+    });
+    let c = Cheevos::new(held.clone()).unwrap();
+    c.login("Benni", "t0k3n");
+    wait(&c, |n| matches!(n, Notice::LoggedIn(_)));
+    let d = tempfile::tempdir().unwrap();
+    let rom = d.path().join("Crazy Taxi (USA).gba");
+    std::fs::write(&rom, (0..=255u8).cycle().take(1024).collect::<Vec<_>>()).unwrap();
+    c.load_game(&rom, Console::GBA);
+    on_ask.recv_timeout(Duration::from_secs(10)).unwrap();
+    // The game is ejected: its core and memory go with it. Were the load to go on when the
+    // achievements came, it would check their addresses in that memory.
+    drop(c);
+    go.send(()).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    let seen = held.release.seen.lock().unwrap();
+    assert!(
+        !seen.iter().any(|p| p.starts_with("r=startsession")),
+        "{seen:?}"
+    );
+}
+
+#[test]
 fn mega_drive_and_32x_roms_are_hashed_whole_and_their_64k_of_ram_mapped() {
     let fake = Arc::new(Fake::default());
     let c = Cheevos::new(fake.clone()).unwrap();

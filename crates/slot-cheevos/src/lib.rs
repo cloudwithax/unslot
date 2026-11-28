@@ -608,6 +608,9 @@ impl Cheevos {
 
 impl Drop for Cheevos {
     fn drop(&mut self) {
+        // A load still waiting on the server would check the game's addresses in the core's
+        // memory, on the thread the answer comes in on, once the core is gone.
+        self.unload();
         unsafe {
             (*self.shared)
                 .state
