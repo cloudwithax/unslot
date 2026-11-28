@@ -11081,8 +11081,13 @@ impl App {
                 self.begin_link(starting.client_id);
                 self.link_transport = Some((starting.client_id, Box::new(link)));
             }
-            Some(LinkProgress::Failed(LinkFail::Cancelled)) => self.game_menu = None,
+            Some(LinkProgress::Failed(LinkFail::Cancelled)) => {
+                self.game_menu = None;
+                self.cool_radio();
+            }
             Some(LinkProgress::Failed(fail)) => {
+                // The failure panel only offers OK, so the Wi-Fi need not wait for it.
+                self.cool_radio();
                 let (role, worked) = self.working_role(starting.client_id);
                 self.game_menu = Some(GameMenu::Failed {
                     role,
