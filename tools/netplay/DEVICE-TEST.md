@@ -105,3 +105,12 @@ slot: netplay: refused: State    # the host's machine would not go into this cor
 A memory walk is 2 MB at most and happens once every three seconds, so its cost does not show in
 `ms core`; if it ever does, the numbers to compare are `ms core` and `ms waiting` against
 `ms present`, which should stay near 1 ms and 0 ms of 16.7 ms on the H700s.
+
+## Running a session without touching the devices
+
+`mklink.py` writes a shell script that plays one session on a handheld by pressing its buttons
+for it: `tools/netplay/mklink.py host.sh host sleep:60` and `tools/netplay/mklink.py join.sh join`,
+then, with the same game open on both, copy each to its device and start the two at about the
+same time (`sh host.sh` on the Cube, `sh join.sh` on the SP). The host ends the link after the
+steps; both then wait for the home Wi-Fi to come back. Each writes what happened, with the
+session's log lines, to `.sfverify/result.txt` on its card. The script's docstring has the rest.
