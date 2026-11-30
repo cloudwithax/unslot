@@ -44,6 +44,16 @@ fn press(a: &mut App, btn: Btn) {
     a.apply(Action::GbaUp(btn));
 }
 
+fn down_to(a: &mut App, row: QuickRow) {
+    for _ in row.page() {
+        if a.quick_menu() == Some(row) {
+            break;
+        }
+        press(a, Btn::Down);
+    }
+    assert_eq!(a.quick_menu(), Some(row), "Down never reached {row:?}");
+}
+
 fn open_at(a: &mut App, row: QuickRow) {
     a.apply(Action::QuickMenu);
     let mut path = vec![row];
@@ -365,9 +375,7 @@ fn rumble_and_fast_forward_sound_flip_on_either_arrow_and_save() {
     );
     press(&mut a, Btn::Right);
     assert_eq!(card(&d), (false, true));
-    for _ in QuickRow::FastForwardSound.position(&[])..QuickRow::Rumble.position(&[]) {
-        press(&mut a, Btn::Down);
-    }
+    down_to(&mut a, QuickRow::Rumble);
     press(&mut a, Btn::Right);
     assert_eq!(card(&d), (false, false));
     assert!(!a.rumble_enabled());
@@ -496,15 +504,11 @@ fn the_game_page_flips_eject_save_turbo_and_rewind_and_saves_each() {
     press(&mut a, Btn::Right);
     assert_eq!(card(&d), (true, true, false));
     assert!(!a.may_rewind(), "rewind still offered with it off");
-    press(&mut a, Btn::Down);
-    press(&mut a, Btn::Down);
+    down_to(&mut a, QuickRow::Turbo);
     press(&mut a, Btn::Left);
     assert_eq!(card(&d), (true, false, false));
     assert!(!a.turbo());
-    press(&mut a, Btn::Down);
-    press(&mut a, Btn::Down);
-    press(&mut a, Btn::Down);
-    press(&mut a, Btn::Down);
+    down_to(&mut a, QuickRow::EjectSave);
     press(&mut a, Btn::Right);
     assert_eq!(card(&d), (false, false, false));
     press(&mut a, Btn::B);
@@ -533,15 +537,15 @@ fn screen_opens_a_page_of_its_own_and_b_comes_back_to_it() {
         );
     }
     press(&mut a, Btn::A);
-    assert_eq!(a.quick_menu(), Some(QuickRow::ShaderOf(Platform::Gb)));
+    assert_eq!(a.quick_menu(), Some(QuickRow::BezelOf(Platform::Gb)));
     for want in [
         QuickRow::ColourCorrectionOf(Platform::Gb),
-        QuickRow::GbPalettes,
         QuickRow::BlendingOf(Platform::Gb),
-        QuickRow::BezelOf(Platform::Gb),
+        QuickRow::GbPalettes,
         QuickRow::ScaleOf(Platform::Gb),
-        QuickRow::StretchOf(Platform::Gb),
         QuickRow::ShaderOf(Platform::Gb),
+        QuickRow::StretchOf(Platform::Gb),
+        QuickRow::BezelOf(Platform::Gb),
     ] {
         press(&mut a, Btn::Down);
         assert_eq!(
@@ -697,9 +701,9 @@ fn a_on_power_opens_sleep_shutdown_and_actions_and_b_comes_back() {
     let (_d, mut a, _) = on_carousel();
     open_at(&mut a, QuickRow::Power);
     press(&mut a, Btn::A);
-    assert_eq!(a.quick_menu(), Some(QuickRow::SleepAfter));
-    press(&mut a, Btn::Down);
     assert_eq!(a.quick_menu(), Some(QuickRow::PowerOffAfter));
+    press(&mut a, Btn::Down);
+    assert_eq!(a.quick_menu(), Some(QuickRow::SleepAfter));
     press(&mut a, Btn::Down);
     assert_eq!(a.quick_menu(), Some(QuickRow::Restart));
     press(&mut a, Btn::Down);
@@ -987,7 +991,7 @@ fn the_carousel_menu_keeps_the_empty_footer_where_the_shelf_left_it() {
     press(&mut a, Btn::Down);
     press(&mut a, Btn::Down);
     press(&mut a, Btn::A);
-    assert_eq!(a.quick_menu(), Some(QuickRow::FastForward));
+    assert_eq!(a.quick_menu(), Some(QuickRow::EjectSave));
     for _ in 0..30 {
         a.update(1.0 / 60.0);
     }
@@ -1063,12 +1067,11 @@ fn the_arrows_stand_only_around_the_selected_rows_value() {
         press(&mut a, Btn::Up);
     }
     press(&mut a, Btn::A);
+    down_to(&mut a, QuickRow::Wallpaper);
     let out = frame(&a);
     assert!(drawn(&out, 500), "the date and time is not grey");
 
-    for _ in 0..QuickRow::DateTime.position(&a.hidden_rows()) {
-        press(&mut a, Btn::Down);
-    }
+    down_to(&mut a, QuickRow::DateTime);
     let out = frame(&a);
     assert!(
         !drawn(&out, 300) && !drawn(&out, 301),
@@ -1327,7 +1330,7 @@ fn wallpaper_tint_hides_until_a_wallpaper_of_your_own_is_picked() {
     press(&mut a, Btn::Down);
     assert_eq!(
         a.quick_menu(),
-        Some(QuickRow::Theme),
+        Some(QuickRow::DateTime),
         "the tint row showed on the default wallpaper"
     );
     press(&mut a, Btn::Up);
@@ -1344,7 +1347,7 @@ fn wallpaper_tint_hides_until_a_wallpaper_of_your_own_is_picked() {
         let below = if shown {
             QuickRow::WallpaperTint
         } else {
-            QuickRow::Theme
+            QuickRow::DateTime
         };
         assert_eq!(a.quick_menu(), Some(below), "below {pick:?}");
         press(&mut a, Btn::Up);
@@ -1437,7 +1440,8 @@ fn a_wide_panel_offers_gb_and_gbc_frames_from_none_through_the_card() {
     assert_eq!(a.resolved_bezel(Platform::Gb), BezelPick::None);
     // The overlay places the game in its own window, so Scale is not offered under it.
     for want in [
-        QuickRow::StretchOf(Platform::Gbc),
+        QuickRow::ColourCorrectionOf(Platform::Gbc),
+        QuickRow::BlendingOf(Platform::Gbc),
         QuickRow::ShaderOf(Platform::Gbc),
     ] {
         press(&mut a, Btn::Down);
@@ -1614,7 +1618,7 @@ fn power_settings_cycle_and_persist_the_literal_values() {
         assert_eq!(a.quick_value(QuickRow::SleepAfter).unwrap().text(), text);
         assert_eq!(read_slot_state(d.path()).sleep_after, minutes);
     }
-    press(&mut a, Btn::Down);
+    press(&mut a, Btn::Up);
     for (minutes, text) in [
         (5, "5 min"),
         (10, "10 min"),
@@ -1741,7 +1745,10 @@ fn x_on_the_screen_page_hides_and_shows_any_shelf_while_a_opens_its_screen_setti
     open_at(&mut a, QuickRow::ScreenOf(Platform::Gba));
     // A still opens GBA's Screen settings page.
     press(&mut a, Btn::A);
-    assert_eq!(a.quick_menu(), Some(QuickRow::ShaderOf(Platform::Gba)));
+    assert_eq!(
+        a.quick_menu(),
+        Some(QuickRow::ColourCorrectionOf(Platform::Gba))
+    );
     press(&mut a, Btn::B);
     assert_eq!(a.quick_menu(), Some(QuickRow::ScreenOf(Platform::Gba)));
     // X hides GBA.

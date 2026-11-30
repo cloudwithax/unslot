@@ -101,20 +101,20 @@ fn the_rows_run_in_the_order_the_user_chose() {
     assert_eq!(
         QuickRow::GENERAL.map(QuickRow::label),
         [
+            "Battery Display",
+            "Boot Logo",
+            "Clock",
+            "Contrast",
+            "Game Titles",
+            "Haptics",
+            "Menu Sounds",
+            "Recents",
+            "Saturation",
+            "Sound on TV",
+            "Theme",
             "Wallpaper",
             "Wallpaper Tint",
-            "Theme",
-            "Boot Logo",
-            "Recents",
-            "Game Titles",
-            "Battery Display",
             "Date & Time",
-            "Clock",
-            "Menu Sounds",
-            "Haptics",
-            "Sound on TV",
-            "Saturation",
-            "Contrast",
             "Kiosk Mode",
         ]
     );
@@ -149,13 +149,13 @@ fn the_rows_run_in_the_order_the_user_chose() {
             .map(QuickRow::label)
             .collect::<Vec<_>>(),
         [
-            "Shader",
-            "Shader Parameters",
+            "Bezel",
             "Color Correction",
             "Frame Blending",
-            "Bezel",
             "Scale",
-            "Stretch"
+            "Shader",
+            "Stretch",
+            "Shader Parameters"
         ]
     );
     assert_eq!(
@@ -164,13 +164,13 @@ fn the_rows_run_in_the_order_the_user_chose() {
             .map(QuickRow::label)
             .collect::<Vec<_>>(),
         [
-            "Shader",
-            "Shader Parameters",
+            "Bezel",
             "Color Correction",
             "Frame Blending",
-            "Bezel",
             "Scale",
-            "Stretch"
+            "Shader",
+            "Stretch",
+            "Shader Parameters"
         ]
     );
     assert_eq!(
@@ -179,31 +179,31 @@ fn the_rows_run_in_the_order_the_user_chose() {
             .map(QuickRow::label)
             .collect::<Vec<_>>(),
         [
-            "Shader",
-            "Shader Parameters",
-            "Color Correction",
-            "Palettes",
-            "Frame Blending",
             "Bezel",
+            "Color Correction",
+            "Frame Blending",
+            "Palettes",
             "Scale",
-            "Stretch"
+            "Shader",
+            "Stretch",
+            "Shader Parameters"
         ]
     );
     assert_eq!(
         QuickRow::GAME.map(QuickRow::label),
         [
+            "Auto Save on Eject",
+            "D-Pad as Stick",
             "Disc",
             "Fast Forward",
             "Fast Forward Sound",
+            "Hardcore Achievements",
+            "Left Stick as D-Pad",
             "Rewind",
+            "Rumble",
             "Run-Ahead",
             "Turbo Buttons",
-            "Rumble",
-            "D-Pad as Stick",
-            "Left Stick as D-Pad",
-            "Controls",
-            "Auto Save on Eject",
-            "Hardcore Achievements"
+            "Controls"
         ]
     );
     let opens: Vec<QuickRow> = QuickRow::ALL.into_iter().filter(|r| r.opens()).collect();
@@ -277,16 +277,38 @@ fn the_rows_run_in_the_order_the_user_chose() {
 }
 
 #[test]
+fn settings_list_what_left_and_right_change_by_name_then_what_opens() {
+    for page in [
+        &QuickRow::GENERAL[..],
+        &QuickRow::GAME[..],
+        &QuickRow::NETWORK[..],
+        &QuickRow::ONLINE[..],
+        &QuickRow::POWER[..],
+        &QuickRow::PLAY_SCREEN[..],
+        &QuickRow::screen_of(Platform::Gba)[..],
+        &QuickRow::screen_of(Platform::Gb)[..],
+        &QuickRow::screen_of(Platform::PlayStation)[..],
+    ] {
+        let flips = page.iter().take_while(|r| !r.opens()).count();
+        assert!(page[flips..].iter().all(|r| r.opens()), "{page:?}");
+        let names: Vec<_> = page[..flips].iter().map(|r| r.label()).collect();
+        let mut sorted = names.clone();
+        sorted.sort();
+        assert_eq!(names, sorted);
+    }
+}
+
+#[test]
 fn a_hidden_row_is_stepped_over_and_takes_no_place() {
     let hidden = [QuickRow::WallpaperTint];
-    assert_eq!(QuickRow::Wallpaper.down(&hidden), QuickRow::Theme);
-    assert_eq!(QuickRow::Theme.up(&hidden), QuickRow::Wallpaper);
-    assert_eq!(QuickRow::Wallpaper.up(&hidden), QuickRow::Kiosk);
-    assert_eq!(QuickRow::Theme.position(&hidden), 1);
+    assert_eq!(QuickRow::Wallpaper.down(&hidden), QuickRow::DateTime);
+    assert_eq!(QuickRow::DateTime.up(&hidden), QuickRow::Wallpaper);
+    assert_eq!(QuickRow::BatteryDisplay.up(&hidden), QuickRow::Kiosk);
+    assert_eq!(QuickRow::DateTime.position(&hidden), 12);
     assert_eq!(QuickRow::Wallpaper.down(&[]), QuickRow::WallpaperTint);
-    assert_eq!(QuickRow::Theme.position(&[]), 2);
+    assert_eq!(QuickRow::DateTime.position(&[]), 13);
     assert_eq!(
-        slot_ui::quick_row_top(QuickRow::Theme, &hidden)
+        slot_ui::quick_row_top(QuickRow::DateTime, &hidden)
             - slot_ui::quick_row_top(QuickRow::Wallpaper, &hidden),
         slot_ui::QUICK_PITCH
     );
@@ -461,16 +483,16 @@ fn the_in_game_pages_hold_their_rows_in_order() {
     assert_eq!(
         QuickRow::PLAY_SCREEN,
         [
-            QuickRow::Shader,
-            QuickRow::ShaderParams,
-            QuickRow::ColourCorrection,
-            QuickRow::Palette,
-            QuickRow::Blending,
             QuickRow::Bezel,
-            QuickRow::Scale,
-            QuickRow::Stretch,
+            QuickRow::ColourCorrection,
+            QuickRow::PlayContrast,
+            QuickRow::Blending,
+            QuickRow::Palette,
             QuickRow::PlaySaturation,
-            QuickRow::PlayContrast
+            QuickRow::Scale,
+            QuickRow::Shader,
+            QuickRow::Stretch,
+            QuickRow::ShaderParams
         ]
     );
     for row in QuickRow::PLAY {
@@ -481,8 +503,8 @@ fn the_in_game_pages_hold_their_rows_in_order() {
 #[test]
 fn in_game_pages_climb_back_through_settings() {
     assert_eq!(QuickRow::Settings.child(), Some(QuickRow::PlayScreen));
-    assert_eq!(QuickRow::PlayScreen.child(), Some(QuickRow::Shader));
-    assert_eq!(QuickRow::PlayGameplay.child(), Some(QuickRow::Disc));
+    assert_eq!(QuickRow::PlayScreen.child(), Some(QuickRow::Bezel));
+    assert_eq!(QuickRow::PlayGameplay.child(), Some(QuickRow::EjectSave));
     assert_eq!(
         QuickRow::Shader.parent_in_game(),
         Some(QuickRow::PlayScreen)
@@ -537,14 +559,14 @@ fn a_hidden_palette_and_bezel_are_stepped_over() {
     assert_eq!(
         QuickRow::Shader.shown(&hidden),
         vec![
-            QuickRow::Shader,
             QuickRow::ColourCorrection,
+            QuickRow::PlayContrast,
             QuickRow::Blending,
             QuickRow::PlaySaturation,
-            QuickRow::PlayContrast
+            QuickRow::Shader
         ]
     );
-    assert_eq!(QuickRow::ColourCorrection.down(&hidden), QuickRow::Blending);
+    assert_eq!(QuickRow::Blending.down(&hidden), QuickRow::PlaySaturation);
 }
 
 #[test]
@@ -589,14 +611,14 @@ fn screen_rows_in_game_sit_in_a_panel_at_the_bottom() {
         QuickRow::Scale,
         QuickRow::Stretch,
     ];
-    let shader = slot_ui::quick_row_top(QuickRow::Shader, &hidden);
+    let bezel = slot_ui::quick_row_top(QuickRow::Bezel, &hidden);
     let colour = slot_ui::quick_row_top(QuickRow::ColourCorrection, &hidden);
-    assert_eq!(colour - shader, slot_ui::QUICK_PITCH);
+    assert_eq!(colour - bezel, slot_ui::QUICK_PITCH);
     // Anchored at the bottom: fewer rows leave the last one where it was.
     assert_eq!(
-        slot_ui::quick_row_top(QuickRow::PlayContrast, &hidden),
+        slot_ui::quick_row_top(QuickRow::Shader, &hidden),
         slot_ui::quick_row_top(
-            QuickRow::PlayContrast,
+            QuickRow::Shader,
             &[
                 QuickRow::ShaderParams,
                 QuickRow::Palette,
@@ -606,7 +628,7 @@ fn screen_rows_in_game_sit_in_a_panel_at_the_bottom() {
             ]
         )
     );
-    assert!(slot_ui::quick_row_top(QuickRow::FastForward, &[]) < shader);
+    assert!(slot_ui::quick_row_top(QuickRow::EjectSave, &[]) < bezel);
 }
 
 #[test]
@@ -615,16 +637,6 @@ fn the_wallpaper_tint_reads_as_how_much_it_darkens() {
         [QuickValue::Low, QuickValue::Medium, QuickValue::High].map(QuickValue::text),
         ["25%", "45%", "65%"]
     );
-}
-
-#[test]
-fn show_titles_sits_under_recents_on_the_general_page() {
-    let at = |r: QuickRow| QuickRow::GENERAL.iter().position(|g| *g == r);
-    assert_eq!(
-        at(QuickRow::ShowTitles),
-        at(QuickRow::Recents).map(|i| i + 1)
-    );
-    assert_eq!(QuickRow::ShowTitles.parent(), Some(QuickRow::General));
 }
 
 #[test]

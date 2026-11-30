@@ -67,6 +67,8 @@ fn on_network_list() -> (tempfile::TempDir, App) {
         "no Network row in the menu"
     );
     press(&mut a, Btn::A);
+    assert_eq!(a.quick_menu(), Some(QuickRow::Bluetooth));
+    press(&mut a, Btn::Down);
     assert_eq!(a.quick_menu(), Some(QuickRow::Wifi));
     assert!(
         a.hidden_rows().contains(&QuickRow::WifiNetworks),
@@ -274,7 +276,12 @@ fn on_device_list() -> (tempfile::TempDir, App) {
         read_slot_state(d.path()).bluetooth,
         "turning Bluetooth on was not saved"
     );
-    press(&mut a, Btn::Down);
+    for _ in 0..QuickRow::NETWORK.len() {
+        if a.quick_menu() == Some(QuickRow::BtDevices) {
+            break;
+        }
+        press(&mut a, Btn::Down);
+    }
     press(&mut a, Btn::A);
     assert!(
         matches!(a.phase(), Phase::Devices { .. }),

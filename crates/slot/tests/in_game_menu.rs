@@ -597,15 +597,18 @@ fn a_hotkey_eject_slides_the_footer_up_while_the_picture_closes() {
 }
 
 #[test]
-fn gameplay_opens_on_fast_forward_for_one_disc_and_on_the_disc_for_several() {
+fn a_one_disc_game_steps_over_the_disc_and_several_swap_on_it() {
     let (_d, mut a) = playing();
     a.set_disks(1, 0);
     go_to(&mut a, QuickRow::PlayGameplay);
     press(&mut a, Btn::A);
+    assert_eq!(a.in_game_menu(), Some(QuickRow::EjectSave));
+    press(&mut a, Btn::Down);
+    press(&mut a, Btn::Down);
     assert_eq!(
         a.in_game_menu(),
         Some(QuickRow::FastForward),
-        "a one-disc game opened on a hidden row"
+        "a one-disc game stopped on the hidden disc row"
     );
 
     let (_d, mut a) = playing();

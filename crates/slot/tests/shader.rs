@@ -175,7 +175,9 @@ fn shader_parameters_row_appears_only_when_parameterized_and_persists_edits() {
     }
     press(&mut app, Btn::A);
     press(&mut app, Btn::A);
-    assert_eq!(app.quick_menu(), Some(QuickRow::ShaderOf(Platform::Gba)));
+    while app.quick_menu() != Some(QuickRow::ShaderOf(Platform::Gba)) {
+        press(&mut app, Btn::Down);
+    }
     while app.custom_shader(Platform::Gba) != Some("param.glsl") {
         press(&mut app, Btn::Right);
     }
@@ -183,11 +185,9 @@ fn shader_parameters_row_appears_only_when_parameterized_and_persists_edits() {
         .hidden_rows()
         .contains(&QuickRow::ShaderParamsOf(Platform::Gba)));
 
-    press(&mut app, Btn::Down);
-    assert_eq!(
-        app.quick_menu(),
-        Some(QuickRow::ShaderParamsOf(Platform::Gba))
-    );
+    while app.quick_menu() != Some(QuickRow::ShaderParamsOf(Platform::Gba)) {
+        press(&mut app, Btn::Down);
+    }
     press(&mut app, Btn::A);
     let Some(PageModel::List(page)) = app.page_model() else {
         panic!("expected shader parameter list page");

@@ -311,18 +311,19 @@ impl QuickRow {
         QuickRow::About,
     ];
 
+    // Each settings page lists what left and right change first, by name, then what opens.
     pub const POWER: [QuickRow; 5] = [
-        QuickRow::SleepAfter,
         QuickRow::PowerOffAfter,
+        QuickRow::SleepAfter,
         QuickRow::Restart,
         QuickRow::ShutDown,
         QuickRow::Reload,
     ];
 
     pub const NETWORK: [QuickRow; 7] = [
+        QuickRow::Bluetooth,
         QuickRow::Wifi,
         QuickRow::WifiNetworks,
-        QuickRow::Bluetooth,
         QuickRow::BtDevices,
         QuickRow::Cast,
         QuickRow::Services,
@@ -330,49 +331,49 @@ impl QuickRow {
     ];
 
     pub const ONLINE: [QuickRow; 10] = [
+        QuickRow::ArtAsleep,
+        QuickRow::AutoCores,
         QuickRow::Upload,
         QuickRow::GameArt,
         QuickRow::Romm,
-        QuickRow::ArtAsleep,
         QuickRow::Achievements,
         QuickRow::TrophyRoom,
         QuickRow::Retroshelf,
         QuickRow::Updates,
         QuickRow::Cores,
-        QuickRow::AutoCores,
     ];
 
     pub const GENERAL: [QuickRow; 15] = [
+        QuickRow::BatteryDisplay,
+        QuickRow::BootLogo,
+        QuickRow::Clock,
+        QuickRow::Contrast,
+        QuickRow::ShowTitles,
+        QuickRow::Haptics,
+        QuickRow::MenuSounds,
+        QuickRow::Recents,
+        QuickRow::Saturation,
+        QuickRow::TvSound,
+        QuickRow::Theme,
         QuickRow::Wallpaper,
         QuickRow::WallpaperTint,
-        QuickRow::Theme,
-        QuickRow::BootLogo,
-        QuickRow::Recents,
-        QuickRow::ShowTitles,
-        QuickRow::BatteryDisplay,
         QuickRow::DateTime,
-        QuickRow::Clock,
-        QuickRow::MenuSounds,
-        QuickRow::Haptics,
-        QuickRow::TvSound,
-        QuickRow::Saturation,
-        QuickRow::Contrast,
         QuickRow::Kiosk,
     ];
 
     pub const GAME: [QuickRow; 12] = [
+        QuickRow::EjectSave,
+        QuickRow::DpadStick,
         QuickRow::Disc,
         QuickRow::FastForward,
         QuickRow::FastForwardSound,
+        QuickRow::Hardcore,
+        QuickRow::LeftStick,
         QuickRow::Rewind,
+        QuickRow::Rumble,
         QuickRow::RunAhead,
         QuickRow::Turbo,
-        QuickRow::Rumble,
-        QuickRow::DpadStick,
-        QuickRow::LeftStick,
         QuickRow::Controls,
-        QuickRow::EjectSave,
-        QuickRow::Hardcore,
     ];
 
     pub const PLAY: [QuickRow; 5] = [
@@ -386,16 +387,16 @@ impl QuickRow {
     pub const SETTINGS: [QuickRow; 2] = [QuickRow::PlayScreen, QuickRow::PlayGameplay];
 
     pub const PLAY_SCREEN: [QuickRow; 10] = [
-        QuickRow::Shader,
-        QuickRow::ShaderParams,
-        QuickRow::ColourCorrection,
-        QuickRow::Palette,
-        QuickRow::Blending,
         QuickRow::Bezel,
-        QuickRow::Scale,
-        QuickRow::Stretch,
-        QuickRow::PlaySaturation,
+        QuickRow::ColourCorrection,
         QuickRow::PlayContrast,
+        QuickRow::Blending,
+        QuickRow::Palette,
+        QuickRow::PlaySaturation,
+        QuickRow::Scale,
+        QuickRow::Shader,
+        QuickRow::Stretch,
+        QuickRow::ShaderParams,
     ];
 
     /// The Screen page: one row for each platform (including Ports and Apps, so any shelf can be
@@ -406,22 +407,20 @@ impl QuickRow {
 
     /// A platform's page under Screen.
     pub fn screen_of(platform: Platform) -> Vec<QuickRow> {
-        let mut rows = vec![
-            QuickRow::ShaderOf(platform),
-            QuickRow::ShaderParamsOf(platform),
-        ];
+        let mut rows = vec![QuickRow::BezelOf(platform)];
         if platform.spec().colour_correction {
             rows.push(QuickRow::ColourCorrectionOf(platform));
         }
+        rows.push(QuickRow::BlendingOf(platform));
         if platform.spec().palettes {
             rows.push(QuickRow::GbPalettes);
         }
-        rows.push(QuickRow::BlendingOf(platform));
-        rows.push(QuickRow::BezelOf(platform));
         if !platform.spec().native {
             rows.push(QuickRow::ScaleOf(platform));
         }
+        rows.push(QuickRow::ShaderOf(platform));
         rows.push(QuickRow::StretchOf(platform));
+        rows.push(QuickRow::ShaderParamsOf(platform));
         rows
     }
 
@@ -545,14 +544,14 @@ impl QuickRow {
     pub fn parent(self) -> Option<QuickRow> {
         match self.page()[0] {
             QuickRow::ScreenOf(_) => Some(QuickRow::Screen),
-            QuickRow::ShaderOf(p) => Some(QuickRow::ScreenOf(p)),
-            QuickRow::Disc => Some(QuickRow::Game),
-            QuickRow::Wifi => Some(QuickRow::Network),
-            QuickRow::Upload => Some(QuickRow::Online),
-            QuickRow::SleepAfter => Some(QuickRow::Power),
-            QuickRow::Wallpaper => Some(QuickRow::General),
+            QuickRow::BezelOf(p) => Some(QuickRow::ScreenOf(p)),
+            QuickRow::EjectSave => Some(QuickRow::Game),
+            QuickRow::Bluetooth => Some(QuickRow::Network),
+            QuickRow::ArtAsleep => Some(QuickRow::Online),
+            QuickRow::PowerOffAfter => Some(QuickRow::Power),
+            QuickRow::BatteryDisplay => Some(QuickRow::General),
             QuickRow::PlayScreen => Some(QuickRow::Settings),
-            QuickRow::Shader => Some(QuickRow::PlayScreen),
+            QuickRow::Bezel => Some(QuickRow::PlayScreen),
             _ => None,
         }
     }
