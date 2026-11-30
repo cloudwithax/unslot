@@ -327,19 +327,33 @@ impl Playback {
                     self.release();
                     eprintln!("slot: audio released after silence");
                 }
-                (None, true) => match self.alsa.open_pcm(self.rate, self.usb) {
-                    Ok(pcm) => {
-                        eprintln!("slot: audio reopened at {:.1} ms", crate::boot_time::ms());
-                        self.pcm = Some(pcm);
-                        self.failing = false;
-                    }
-                    Err(e) => {
-                        if !self.failing {
-                            eprintln!("slot: audio: {e}, retrying");
-                            self.failing = true;
+                (None, true) => {
+                    ring.set_opening(true);
+                    let opened = self.alsa.open_pcm(self.rate, self.usb);
+                    match opened {
+                        Ok(pcm) => {
+                            eprintln!("slot: audio reopened at {:.1} ms", crate::boot_time::ms());
+                            self.pcm = Some(pcm);
+                            self.failing = false;
+                            pace.reset();
+                            ring.set_opening(false);
+                            // If a game kept pushing fresh audio during a slow codec open, pull a
+                            // live period instead of playing a 250 ms-old fragment first.
+                            if ring.game_queued_frames()
+                                >= crate::drc::drc_target(ring.capacity_frames())
+                            {
+                                ring.fill(&mut buf);
+                            }
+                        }
+                        Err(e) => {
+                            ring.set_opening(false);
+                            if !self.failing {
+                                eprintln!("slot: audio: {e}, retrying");
+                                self.failing = true;
+                            }
                         }
                     }
-                },
+                }
                 _ => {}
             }
             match self.pcm {

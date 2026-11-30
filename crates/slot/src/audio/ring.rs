@@ -66,16 +66,17 @@ struct Inner {
     buf: Vec<i16>,
     head: usize,
     len: usize,
-    pending: Vec<i16>,
-    placed: usize,
-    pending_at: u64,
-    drained: u64,
+    /// Overlay sound effect (cart insert/eject, UI click) mixed directly into `fill()` output so
+    /// it never inflates `len`, shifts game audio, or perturbs DRC queue tracking.
+    sfx: Vec<i16>,
+    sfx_pos: usize,
 }
 
 pub struct Ring {
     inner: Mutex<Inner>,
     room: Condvar,
     queued: AtomicUsize,
+    sfx_queued: AtomicUsize,
     capacity: AtomicUsize,
     rate: AtomicU32,
     muted: AtomicBool,
@@ -83,6 +84,7 @@ pub struct Ring {
     overruns: AtomicU64,
     underruns: AtomicU64,
     consuming: AtomicBool,
+    opening: AtomicBool,
     priming: AtomicBool,
 }
 
@@ -93,13 +95,12 @@ impl Ring {
                 buf: vec![0; capacity_frames * 2],
                 head: 0,
                 len: 0,
-                pending: Vec::new(),
-                placed: 0,
-                pending_at: 0,
-                drained: 0,
+                sfx: Vec::new(),
+                sfx_pos: 0,
             }),
             room: Condvar::new(),
             queued: AtomicUsize::new(0),
+            sfx_queued: AtomicUsize::new(0),
             idle: AtomicBool::new(false),
             capacity: AtomicUsize::new(capacity_frames),
             rate: AtomicU32::new(0),
@@ -107,6 +108,7 @@ impl Ring {
             overruns: AtomicU64::new(0),
             underruns: AtomicU64::new(0),
             consuming: AtomicBool::new(true),
+            opening: AtomicBool::new(false),
             priming: AtomicBool::new(false),
         }
     }
@@ -116,22 +118,63 @@ impl Ring {
         let mut i = self.lock();
         i.buf = vec![0; frames * 2];
         i.head = 0;
-        i.pending = Vec::new();
-        i.placed = 0;
-        i.pending_at = 0;
-        i.drained = 0;
+        i.sfx.clear();
+        i.sfx_pos = 0;
         i.len = drc_target(frames) * 2;
         self.queued.store(i.len, Ordering::Relaxed);
+        self.sfx_queued.store(0, Ordering::Relaxed);
         self.capacity.store(frames, Ordering::Relaxed);
         self.rate.store(sample_rate, Ordering::Relaxed);
         self.overruns.store(0, Ordering::Relaxed);
         self.underruns.store(0, Ordering::Relaxed);
         self.consuming.store(true, Ordering::Relaxed);
+        self.opening.store(false, Ordering::Relaxed);
         self.priming.store(false, Ordering::Relaxed);
+    }
+
+    /// Discards stale game audio and pre-fills silence to the DRC target so playback starts or
+    /// resumes centered with zero pitch swing, leaving any active UI SFX overlay intact.
+    pub fn prime_silence(&self) {
+        if self.rate.load(Ordering::Relaxed) == 0 {
+            return;
+        }
+        let mut i = self.lock();
+        let cap = i.buf.len();
+        if cap == 0 {
+            return;
+        }
+        i.buf.fill(0);
+        i.head = 0;
+        i.len = drc_target(cap / 2) * 2;
+        self.queued.store(i.len, Ordering::Relaxed);
+        self.priming.store(false, Ordering::Relaxed);
+        if !self.opening.load(Ordering::Relaxed) {
+            self.consuming.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Marks whether the audio backend is currently opening its hardware PCM. While opening,
+    /// pushes stay non-blocking and keep only the newest `drc_target` frames so a slow codec open
+    /// neither stalls emulation nor overflows the queue into a pitch spike.
+    pub fn set_opening(&self, opening: bool) {
+        self.opening.store(opening, Ordering::Release);
+        self.consuming.store(!opening, Ordering::Release);
+        if opening {
+            self.room.notify_all();
+        }
+    }
+
+    pub fn is_opening(&self) -> bool {
+        self.opening.load(Ordering::Acquire)
     }
 
     pub fn push(&self, samples: &[i16]) {
         let mut i = self.lock();
+        if self.opening.load(Ordering::Acquire) {
+            write_recent(&mut i, samples);
+            self.queued.store(i.len, Ordering::Relaxed);
+            return;
+        }
         let lost = write_into(&mut i, samples).len();
         self.queued.store(i.len, Ordering::Relaxed);
         drop(i);
@@ -143,7 +186,11 @@ impl Ring {
     }
 
     pub fn push_blocking(&self, samples: &[i16]) {
-        if self.muted() || self.capacity_frames() == 0 || !self.consuming.load(Ordering::Relaxed) {
+        if self.opening.load(Ordering::Acquire)
+            || self.muted()
+            || self.capacity_frames() == 0
+            || !self.consuming.load(Ordering::Relaxed)
+        {
             self.push(samples);
             return;
         }
@@ -151,6 +198,11 @@ impl Ring {
         let mut rest = samples;
         let mut i = self.lock();
         loop {
+            if self.opening.load(Ordering::Acquire) {
+                write_recent(&mut i, rest);
+                self.queued.store(i.len, Ordering::Relaxed);
+                return;
+            }
             rest = write_into(&mut i, rest);
             self.queued.store(i.len, Ordering::Relaxed);
             if rest.is_empty() || self.muted() {
@@ -176,22 +228,19 @@ impl Ring {
     }
 
     pub fn mix(&self, samples: &[i16]) {
-        self.priming.store(false, Ordering::Relaxed);
         let mut i = self.lock();
-        i.pending.clear();
-        i.placed = 0;
+        i.sfx.clear();
+        i.sfx_pos = 0;
         if i.buf.is_empty() {
+            self.sfx_queued.store(0, Ordering::Relaxed);
             return;
         }
-        i.pending_at = i.drained;
-        i.pending.extend_from_slice(samples);
-        lay_pending(&mut i);
-        self.queued.store(i.len, Ordering::Relaxed);
+        i.sfx.extend_from_slice(samples);
+        self.sfx_queued.store(i.sfx.len(), Ordering::Relaxed);
     }
 
     pub fn fill(&self, out: &mut [i16]) {
         let mut i = self.lock();
-        lay_pending(&mut i);
         let cap = i.buf.len();
         let holding = self.priming.load(Ordering::Relaxed) && cap > 0 && i.len < cap / 2;
         self.priming.store(holding, Ordering::Relaxed);
@@ -202,14 +251,27 @@ impl Ring {
             out[first..n].copy_from_slice(&i.buf[..n - first]);
             i.head = (i.head + n) % cap;
             i.len -= n;
-            i.drained += n as u64;
         }
         out[n..].fill(0);
+        let sfx_left = i.sfx.len().saturating_sub(i.sfx_pos);
+        let m = out.len().min(sfx_left);
+        for (o, &s) in out[..m].iter_mut().zip(&i.sfx[i.sfx_pos..i.sfx_pos + m]) {
+            *o = o.saturating_add(s);
+        }
+        i.sfx_pos += m;
+        if i.sfx_pos >= i.sfx.len() {
+            i.sfx.clear();
+            i.sfx_pos = 0;
+        }
         self.queued.store(i.len, Ordering::Relaxed);
+        self.sfx_queued
+            .store(i.sfx.len() - i.sfx_pos, Ordering::Relaxed);
         ft::counter(ev::RING_QUEUED, (i.len / 2) as i64);
         ft::counter(ev::RING_HOLDING, i64::from(holding));
         drop(i);
-        self.consuming.store(true, Ordering::Relaxed);
+        if !self.opening.load(Ordering::Acquire) {
+            self.consuming.store(true, Ordering::Relaxed);
+        }
         self.room.notify_all();
         let short = out.len() - n;
         if short > 0 && !self.muted() && !self.idle.load(Ordering::Relaxed) && cap > 0 {
@@ -229,8 +291,16 @@ impl Ring {
         }
     }
 
-    pub fn queued_frames(&self) -> usize {
+    /// Game audio backlog in frames, ignoring any overlaid UI SFX. Used by DRC.
+    pub fn game_queued_frames(&self) -> usize {
         self.queued.load(Ordering::Relaxed) / 2
+    }
+
+    pub fn queued_frames(&self) -> usize {
+        let game = self.queued.load(Ordering::Relaxed) / 2;
+        let cap = self.capacity.load(Ordering::Relaxed);
+        let sfx = (self.sfx_queued.load(Ordering::Relaxed) / 2).min(cap);
+        game.max(sfx)
     }
 
     pub fn capacity_frames(&self) -> usize {
@@ -272,38 +342,32 @@ impl Ring {
     }
 }
 
-fn lay_pending(i: &mut Inner) {
+/// Appends `samples` while keeping at most `drc_target` frames (dropping oldest excess) so a slow
+/// hardware PCM open leaves the ring centered on the newest audio.
+fn write_recent(i: &mut Inner, samples: &[i16]) {
     let cap = i.buf.len();
-    if cap == 0 || i.placed >= i.pending.len() {
+    if cap == 0 {
         return;
     }
-    let Some(off) = i.pending_at.checked_sub(i.drained) else {
-        i.pending.clear();
-        i.placed = 0;
-        return;
-    };
-    let off = off as usize;
-    if off >= cap {
+    let target = (drc_target(cap / 2) * 2).min(cap);
+    if target == 0 {
+        i.head = 0;
+        i.len = 0;
         return;
     }
-    let n = (i.pending.len() - i.placed).min(cap - off);
-    let len = i.len;
-    for k in 0..n {
-        let s = i.pending[i.placed + k];
-        let at = (i.head + off + k) % cap;
-        i.buf[at] = if off + k < len {
-            i.buf[at].saturating_add(s)
-        } else {
-            s
-        };
+    if samples.len() >= target {
+        let tail = &samples[samples.len() - target..];
+        i.buf[..target].copy_from_slice(tail);
+        i.head = 0;
+        i.len = target;
+        return;
     }
-    i.len = i.len.max(off + n);
-    i.placed += n;
-    i.pending_at += n as u64;
-    if i.placed >= i.pending.len() {
-        i.pending = Vec::new();
-        i.placed = 0;
+    if i.len + samples.len() > target {
+        let drop = i.len + samples.len() - target;
+        i.head = (i.head + drop) % cap;
+        i.len -= drop;
     }
+    let _ = write_into(i, samples);
 }
 
 fn write_into<'a>(i: &mut Inner, samples: &'a [i16]) -> &'a [i16] {

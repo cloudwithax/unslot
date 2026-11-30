@@ -477,3 +477,75 @@ fn a_usb_dac_comes_before_the_onboard_codec() {
         ["plug:default", "hw:0,0"]
     );
 }
+
+#[test]
+fn mixing_sfx_never_inflates_game_queue_or_drops_game_audio() {
+    let r = Ring::new(ring_capacity(OUTPUT_HZ));
+    r.reopen(OUTPUT_HZ);
+    let target = r.capacity_frames() / 2;
+    assert_eq!(r.game_queued_frames(), target);
+
+    // Mix a clip longer than the entire ring capacity while the game is at target.
+    r.mix(&vec![500i16; r.capacity_frames() * 4]);
+    assert_eq!(
+        r.game_queued_frames(),
+        target,
+        "UI SFX inflated game_queued_frames seen by DRC"
+    );
+
+    // Game audio keeps pushing without overrunning or being shifted behind the SFX tail.
+    r.push_blocking(&ramp(800, 10));
+    assert_eq!(r.overruns(), 0, "UI SFX caused game audio overruns");
+    assert_eq!(r.game_queued_frames(), target + 800);
+}
+
+#[test]
+fn slow_pcm_open_does_not_block_or_overflow_past_drc_target() {
+    let r = Ring::new(ring_capacity(OUTPUT_HZ));
+    r.reopen(OUTPUT_HZ);
+    let target = r.capacity_frames() / 2;
+
+    r.set_opening(true);
+    assert!(r.is_opening());
+    let start = Instant::now();
+    // Simulate ~300 ms (18 frames) pushed while ALSA open_pcm is stalled.
+    for f in 0..18i16 {
+        r.push_blocking(&vec![f + 1; 800 * 2]);
+    }
+    assert!(
+        start.elapsed() < Duration::from_millis(50),
+        "push_blocking stalled while PCM was opening"
+    );
+    assert_eq!(r.overruns(), 0, "opening stall counted bogus overruns");
+    assert_eq!(
+        r.game_queued_frames(),
+        target,
+        "opening stall left ring off target"
+    );
+
+    r.set_opening(false);
+    // Oldest frames were trimmed, so the tail in the ring ends with the newest frame (18).
+    let mut all = vec![0i16; target * 2];
+    r.fill(&mut all);
+    assert_eq!(*all.last().unwrap(), 18);
+}
+
+#[test]
+fn prime_silence_centers_ring_without_killing_sfx() {
+    let r = Ring::new(ring_capacity(OUTPUT_HZ));
+    r.reopen(OUTPUT_HZ);
+    let target = r.capacity_frames() / 2;
+    r.push(&vec![999i16; target * 2]);
+    assert_eq!(r.game_queued_frames(), target * 2);
+
+    r.mix(&vec![123i16; 1024]);
+    r.prime_silence();
+    assert_eq!(r.game_queued_frames(), target);
+
+    let mut out = vec![0i16; 1024];
+    r.fill(&mut out);
+    assert!(
+        out.iter().all(|&s| s == 123),
+        "prime_silence dropped in-flight SFX or left stale game audio"
+    );
+}

@@ -7,10 +7,10 @@ pub fn drc_target(capacity_frames: usize) -> usize {
 /// running low is played slower so the core doesn't run dry, and one running high is played
 /// faster so the delay doesn't grow and nothing overflows.
 ///
-/// Stretching moves the pitch, so it is kept to 1%, too little to hear, but for a queue about to
-/// overflow (see `FULL_MIN`). A core that falls further
-/// behind than that runs the queue dry instead: a short gap is gone at once, where a pitch dropped
-/// to match it is heard for as long as the core is slow and glides back after.
+/// Stretching moves the pitch, so it is strictly bounded to ±0.5%, below the threshold of
+/// hearing — enough to absorb hardware DAC clock tolerances and core sample-rate rounding
+/// without ever pitching music up or down audibly. A core or stall that pushes further than that
+/// lets the queue run dry or drop cleanly instead of bending pitch for seconds.
 ///
 /// The rate the sound arrives at is not used. A core whose hand-over is batched, or whose thread
 /// waits when the queue is full, delivers unevenly without being slow, and measuring that would
@@ -30,29 +30,21 @@ impl Level {
         Self::default()
     }
 
-    /// What the queue being off its target should move the rate by. Small, so the rate the sound
-    /// is played at doesn't swing with the queue's own jitter.
-    const PROPORTION: f64 = 0.05;
+    /// What the queue being off its target should move the rate by. Small, so normal period-sized
+    /// queue jitter (~10% of target) moves pitch by less than 0.05%.
+    const PROPORTION: f64 = 0.005;
 
-    /// How fast the part a core that never keeps its rate needs is learned.
-    const LEARN: f64 = 0.12;
+    /// How fast the steady clock mismatch between the core and the hardware DAC is learned.
+    const LEARN: f64 = 0.02;
 
-    /// How far the learned part may take the rate, leaving the rest for the queue's own jitter.
-    const LEARNED_MAX: f64 = 0.005;
-    const LEARNED_MIN: f64 = -0.005;
+    /// How far the learned part may take the rate (covering e.g. ±0.4% hardware crystal drift),
+    /// leaving headroom for proportional damping inside `[MIN, MAX]`.
+    const LEARNED_MAX: f64 = 0.004;
+    const LEARNED_MIN: f64 = -0.004;
 
-    /// The most the rate may be moved either way, so the pitch never moves enough to hear.
-    pub const MIN: f64 = 0.99;
-    pub const MAX: f64 = 1.01;
-
-    /// How far it may be quickened once the queue is close to full. Past that the thread running
-    /// the core waits for room and the next frame is late, which is seen, where this much pitch
-    /// for the moment it takes to drain is hardly heard.
-    pub const FULL_MIN: f64 = 0.95;
-    /// How far over its target, as a part of it, the queue is when that starts and when it is all
-    /// allowed.
-    const FULL_FROM: f64 = 0.25;
-    const FULL_BY: f64 = 0.75;
+    /// The most the rate may ever move either way (±0.5%), so pitch never shifts audibly.
+    pub const MIN: f64 = 0.995;
+    pub const MAX: f64 = 1.005;
 
     /// Takes `dt` since the last update and the queue's level, and gives the rate to play at.
     pub fn push(&mut self, dt: f64, queued_frames: usize, target_frames: usize) -> f64 {
@@ -67,9 +59,7 @@ impl Level {
         };
         self.learned =
             (self.learned + Self::LEARN * error * dt).clamp(Self::LEARNED_MIN, Self::LEARNED_MAX);
-        let full = ((-error - Self::FULL_FROM) / (Self::FULL_BY - Self::FULL_FROM)).clamp(0.0, 1.0);
-        let min = Self::MIN - (Self::MIN - Self::FULL_MIN) * full;
-        (1.0 + Self::PROPORTION * error + self.learned).clamp(min, Self::MAX)
+        (1.0 + Self::PROPORTION * error + self.learned).clamp(Self::MIN, Self::MAX)
     }
 
     /// Forgets the learned rate, for when the core stops running at its own pace.
@@ -115,7 +105,7 @@ mod tests {
             &mut level,
             3200,
             3200,
-            1.003 * 800.0 * 48000.0 / 44100.0,
+            1.0031 * 800.0 * 48000.0 / 44100.0,
             800.0 * 48000.0 / 44100.0,
         );
         assert!(queued.abs_diff(3200) < 400, "settled at {queued}");
@@ -127,7 +117,7 @@ mod tests {
         let mut queued = 3200;
         for _ in 0..600 {
             let rate = level.push(1.0 / 60.0, queued, 3200);
-            assert!(rate <= 1.01, "a short core was stretched to {rate}");
+            assert!(rate <= Level::MAX, "a short core was stretched to {rate}");
             queued = (queued as f64 + 0.67 * 800.0 * rate - 800.0).max(0.0) as usize;
         }
     }
@@ -140,31 +130,27 @@ mod tests {
     }
 
     #[test]
-    fn a_core_well_ahead_is_quickened_before_the_queue_fills() {
-        // 2% ahead, as after presents that missed their refresh: more than the 1% that is never
-        // heard can take, and left alone the queue fills and holds the core's thread up.
+    fn a_full_queue_never_pitches_up_audibly() {
         let mut level = Level::new();
-        let produce = 1.02 * 800.0 * 48000.0 / 44100.0;
-        let consume = 800.0 * 48000.0 / 44100.0;
-        let mut queued = 3200usize;
         for _ in 0..1200 {
-            let rate = level.push(1.0 / 60.0, queued, 3200);
-            assert!(rate >= Level::FULL_MIN, "quickened to {rate}");
-            queued = (queued as f64 + produce * rate - consume).max(0.0) as usize;
+            let rate = level.push(1.0 / 60.0, 6400, 3200);
             assert!(
-                queued + 900 < 6400,
-                "no room left for a frame's sound at {queued}"
+                rate >= Level::MIN,
+                "a full queue pitched audio up to {rate} (below {})",
+                Level::MIN
             );
         }
     }
 
     #[test]
-    fn a_queue_near_its_target_is_never_quickened_enough_to_hear() {
+    fn a_queue_near_its_target_has_inaudible_jitter() {
         let mut level = Level::new();
-        for queued in [3200, 3600, 4000] {
-            for _ in 0..600 {
-                assert!(level.push(1.0 / 60.0, queued, 3200) >= Level::MIN);
-            }
+        for queued in [2900, 3200, 3500] {
+            let rate = level.push(1.0 / 60.0, queued, 3200);
+            assert!(
+                (rate - 1.0).abs() < 0.001,
+                "normal period jitter moved rate to {rate} at queued={queued}"
+            );
         }
     }
 
@@ -175,13 +161,13 @@ mod tests {
     }
 
     #[test]
-    fn the_rate_stays_within_what_the_resampler_can_take() {
+    fn the_rate_stays_within_inaudible_bounds() {
         let mut level = Level::new();
         for queued in [0, 100, 3200, 6400, 100_000] {
             for _ in 0..100 {
                 let rate = level.push(1.0 / 60.0, queued, 3200);
                 assert!(
-                    (Level::FULL_MIN..=Level::MAX).contains(&rate),
+                    (Level::MIN..=Level::MAX).contains(&rate),
                     "rate {rate} out of bounds for queued={queued}"
                 );
             }

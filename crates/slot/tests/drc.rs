@@ -7,15 +7,8 @@ fn the_rate_stays_within_its_limits() {
     for queued in [0, 1, 100, 2048, 4096, 100_000] {
         for _ in 0..100 {
             let r = level.push(1.0 / 60.0, queued, target);
-            // A queue close to full may be drained below the 1% a pitch may move by: see
-            // Level::FULL_MIN.
-            let floor = if queued > target * 3 / 2 {
-                Level::FULL_MIN
-            } else {
-                Level::MIN
-            };
             assert!(
-                (floor..=Level::MAX).contains(&r),
+                (Level::MIN..=Level::MAX).contains(&r),
                 "rate {r} out of bounds for queued={queued}"
             );
         }

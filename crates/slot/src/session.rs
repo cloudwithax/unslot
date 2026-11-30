@@ -61,6 +61,7 @@ impl Session {
             prefetch: Prefetch::default(),
             driven: false,
         };
+        session.sink.ring().set_idle(true);
         // A game left running comes straight back. Its core loads on its own thread, so start it
         // now and let the card read overlap the rest of the boot. Waiting for the first update
         // left a cold boot (after a power off) idle on the slot for the whole load.

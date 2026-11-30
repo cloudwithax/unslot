@@ -830,7 +830,8 @@ impl Worker {
         eprintln!("slot: emu: ready at {:.1} ms", crate::boot_time::ms());
 
         let mut out = Vec::new();
-        let mut gated = (false, false);
+        let mut gated: Option<(bool, bool)> = None;
+        let mut was_normal = false;
         let rewind = RewindThread::spawn(REWIND_BYTES);
         let mut since_snapshot = 0;
         let mut cost = FrameCost::seed();
@@ -867,6 +868,7 @@ impl Worker {
                 break;
             }
             for cmd in self.cmds.try_iter() {
+                let loaded = matches!(cmd, Cmd::Load(_));
                 self.command(
                     cmd,
                     core.as_mut(),
@@ -877,6 +879,12 @@ impl Worker {
                     &mut cable_stats,
                     &link,
                 );
+                if loaded {
+                    ring.prime_silence();
+                    level.reset();
+                    last_audio = Instant::now();
+                    deadline = Instant::now();
+                }
             }
             if let Some(t) = &mut tracker {
                 let _s = ft::span(ev::EMU_TRACKER_TAKE, 0);
@@ -1056,11 +1064,19 @@ impl Worker {
                 speed == Speed::Fast && !ff_sound,
                 speed == Speed::Paused || rewinding,
             );
-            if gate != gated {
+            if gated != Some(gate) {
                 ring.set_muted(gate.0);
                 ring.set_idle(gate.1);
-                gated = gate;
+                gated = Some(gate);
             }
+            let normal = speed == Speed::Normal && !rewinding;
+            if normal && !was_normal {
+                ring.prime_silence();
+                level.reset();
+                last_audio = Instant::now();
+                deadline = Instant::now();
+            }
+            was_normal = normal;
             let lock = self.shared.driven.load(Ordering::Relaxed)
                 && speed == Speed::Normal
                 && !rewinding
@@ -1350,6 +1366,9 @@ impl Worker {
                     av = core.av_info();
                     period = frame_period(av.fps);
                     resampler = Resampler::new(core_hz(av, period), device_hz);
+                    level.reset();
+                    last_audio = Instant::now();
+                    deadline = Instant::now();
                     eprintln!(
                         "slot: emu: the core now runs at {:.3} fps, {:.0} Hz",
                         av.fps, av.sample_rate
@@ -1393,7 +1412,7 @@ impl Worker {
                 ft::end(ev::EMU_TAKE_AUDIO, (audio.len() / 2) as i64);
                 if speed == Speed::Normal || ff_sound {
                     let target = drc_target(ring.capacity_frames());
-                    let queued = ring.queued_frames();
+                    let queued = ring.game_queued_frames();
                     if lock && scale == 0.0 {
                         scale = self.shared.present_ns.load(Ordering::Relaxed) as f64
                             / PRESENT.as_nanos() as f64;
@@ -1406,7 +1425,10 @@ impl Worker {
                     let dt = now.saturating_duration_since(last_audio).as_secs_f64();
                     last_audio = now;
                     let trim = match speed {
-                        Speed::Normal => level.push(dt, queued, target),
+                        Speed::Normal if ring.sample_rate() > 0 && !ring.is_opening() => {
+                            level.push(dt, queued, target)
+                        }
+                        Speed::Normal => 1.0,
                         _ => {
                             level.reset();
                             1.0
@@ -1521,7 +1543,7 @@ impl Worker {
             self.apply(cmd, core.as_mut(), &rom, &mut transport, &mut cable, &link);
         }
         ring.set_muted(false);
-        ring.set_idle(false);
+        ring.set_idle(true);
         let (dropped, starved) = (ring.overruns(), ring.underruns());
         if dropped > 0 || starved > 0 || crate::session::trace() {
             eprintln!("slot: audio: {dropped} samples dropped, {starved} starved");
