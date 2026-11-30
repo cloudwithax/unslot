@@ -29,13 +29,17 @@ typedef unsigned int EGLBoolean;
 #define UNSLOT_EGL_NO_CONTEXT ((EGLContext)0)
 #define UNSLOT_EGL_CONFIG_ID  0x3028
 #define UNSLOT_EGL_NONE       0x3038
+#define UNSLOT_EGL_VENDOR     0x3053
 #define UNSLOT_EGL_HEIGHT     0x3056
 #define UNSLOT_EGL_WIDTH      0x3057
 #define UNSLOT_EGL_DRAW       0x3059
 
+#define UNSLOT_GL_BGRA_EXT    0x80E1
+
 static EGLDisplay (*p_eglGetCurrentDisplay)(void);
 static EGLContext (*p_eglGetCurrentContext)(void);
 static EGLSurface (*p_eglGetCurrentSurface)(EGLint);
+static const char *(*p_eglQueryString)(EGLDisplay, EGLint);
 static EGLBoolean (*p_eglQueryContext)(EGLDisplay, EGLContext, EGLint, EGLint *);
 static EGLBoolean (*p_eglQuerySurface)(EGLDisplay, EGLSurface, EGLint, EGLint *);
 static EGLBoolean (*p_eglChooseConfig)(EGLDisplay, const EGLint *, EGLConfig *, EGLint, EGLint *);
@@ -64,6 +68,7 @@ static int load_egl_syms(void) {
 	p_eglGetCurrentDisplay = dlsym(lib, "eglGetCurrentDisplay");
 	p_eglGetCurrentContext = dlsym(lib, "eglGetCurrentContext");
 	p_eglGetCurrentSurface = dlsym(lib, "eglGetCurrentSurface");
+	p_eglQueryString = dlsym(lib, "eglQueryString");
 	p_eglQueryContext = dlsym(lib, "eglQueryContext");
 	p_eglQuerySurface = dlsym(lib, "eglQuerySurface");
 	p_eglChooseConfig = dlsym(lib, "eglChooseConfig");
@@ -71,7 +76,7 @@ static int load_egl_syms(void) {
 	p_eglMakeCurrent = dlsym(lib, "eglMakeCurrent");
 	p_eglDestroySurface = dlsym(lib, "eglDestroySurface");
 	if (p_eglGetCurrentDisplay && p_eglGetCurrentContext && p_eglGetCurrentSurface &&
-	    p_eglQueryContext && p_eglQuerySurface && p_eglChooseConfig &&
+	    p_eglQueryString && p_eglQueryContext && p_eglQuerySurface && p_eglChooseConfig &&
 	    p_eglCreatePbufferSurface && p_eglMakeCurrent && p_eglDestroySurface) {
 		loaded = 1;
 		return 1;
@@ -87,6 +92,12 @@ static void attach_offscreen_pbuffer(SDL_Window *window) {
 	EGLContext ctx = p_eglGetCurrentContext();
 	EGLSurface cur = p_eglGetCurrentSurface(UNSLOT_EGL_DRAW);
 	if (dpy == UNSLOT_EGL_NO_DISPLAY || ctx == UNSLOT_EGL_NO_CONTEXT)
+		return;
+	/* Only PowerVR (TrimUI A133P) writes tiles into /dev/fb0 without eglSwapBuffers.
+	 * On ARM Mali (H700 XX devices), keeping the window surface avoids /dev/fb0 flicker
+	 * while avoiding Mali's ~166 ms/frame Pbuffer glReadPixels software readback stall. */
+	const char *vendor = p_eglQueryString(dpy, UNSLOT_EGL_VENDOR);
+	if (!vendor || !strstr(vendor, "Imagination"))
 		return;
 
 	int w = 0, h = 0;
@@ -358,22 +369,37 @@ static void bridged_swap(SDL_Window *window) {
 	}
 	if (!px)
 		return;
+	static int read_bgra;
+	if (!read_bgra) {
+		const char *exts = (const char *)glGetString(GL_EXTENSIONS);
+		read_bgra = (exts && strstr(exts, "GL_EXT_read_format_bgra")) ? 1 : -1;
+	}
 	GLint prev_fbo = 0, prev_pack = 4;
 	glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev_fbo);
 	glGetIntegerv(GL_PACK_ALIGNMENT, &prev_pack);
 	if (prev_fbo != 0)
 		glBindFramebuffer(GL_FRAMEBUFFER, 0);
 	glPixelStorei(GL_PACK_ALIGNMENT, 4);
-	glReadPixels((w - cw) / 2, (h - ch) / 2, cw, ch, GL_RGBA, GL_UNSIGNED_BYTE, px);
+	glReadPixels((w - cw) / 2, (h - ch) / 2, cw, ch,
+			read_bgra > 0 ? UNSLOT_GL_BGRA_EXT : GL_RGBA, GL_UNSIGNED_BYTE, px);
 	glPixelStorei(GL_PACK_ALIGNMENT, prev_pack);
 	if (prev_fbo != 0)
 		glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev_fbo);
 	uint32_t *f = bridge_frame();
-	for (int y = 0; y < ch; y++) {
-		const uint8_t *in = px + (size_t)(ch - 1 - y) * cw * 4;
-		uint32_t *out = f + (size_t)y * cw;
-		for (int x = 0; x < cw; x++, in += 4)
-			out[x] = 0xff000000u | (uint32_t)in[0] << 16 | (uint32_t)in[1] << 8 | in[2];
+	if (read_bgra > 0) {
+		for (int y = 0; y < ch; y++) {
+			const uint32_t *in = (const uint32_t *)(px + (size_t)(ch - 1 - y) * cw * 4);
+			uint32_t *out = f + (size_t)y * cw;
+			for (int x = 0; x < cw; x++)
+				out[x] = in[x] | 0xff000000u;
+		}
+	} else {
+		for (int y = 0; y < ch; y++) {
+			const uint8_t *in = px + (size_t)(ch - 1 - y) * cw * 4;
+			uint32_t *out = f + (size_t)y * cw;
+			for (int x = 0; x < cw; x++, in += 4)
+				out[x] = 0xff000000u | (uint32_t)in[0] << 16 | (uint32_t)in[1] << 8 | in[2];
+		}
 	}
 	bridge_present(cw, ch);
 }
