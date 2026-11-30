@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use slot::app::{runahead_for, Phase};
 use slot::audio::{AudioSink, Ring, StubSink};
 use slot::core::apply_core_options;
-use slot::emu::{CoreState, EmuHandle, Speed};
+use slot::emu::{CoreState, EmuHandle, LinkPlay, Speed};
 use slot::session::Session;
 use slot_input::Millis;
 use slot_retro::{
@@ -424,7 +424,7 @@ fn a_cable_session_with_run_ahead_on_steps_both_consoles_and_neither_rolls_back(
         ),
     ] {
         emu.set_runahead(1);
-        emu.begin_cable(player, Box::new(wire));
+        emu.begin_cable(LinkPlay::Paired { player }, Box::new(wire));
         emu.set_speed(Speed::Normal);
     }
     assert!(

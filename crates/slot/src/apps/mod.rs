@@ -883,7 +883,7 @@ impl Apps {
             let what = clip.path.file_name().and_then(|n| n.to_str()).unwrap_or("");
             format!("{}: {what}", if clip.cut { "Cut" } else { "Copied" })
         } else {
-            crate::port_runtime::free_bytes(&browser.dir)
+            crate::disk::free_bytes(&browser.dir)
                 .map(|n| format!("{} free", files::bytes_text(n)))
                 .unwrap_or_default()
         };

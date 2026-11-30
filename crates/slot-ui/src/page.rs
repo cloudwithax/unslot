@@ -66,14 +66,38 @@ pub fn label_left(
     ink: [u8; 4],
     px: f32,
 ) {
-    let Some(font) = text::label_font() else {
+    let Some((set, px)) = set_as_written(label, w, px) else {
         return;
     };
+    label_into(rgba, face_w, (x, y, set, h), label, ink, px, false);
+}
+
+/// `label` against the right of the box, as written, shrunk to fit its width. Returns how much
+/// of the box it took.
+pub fn label_right(
+    rgba: &mut [u8],
+    face_w: u32,
+    (x, y, w, h): (u32, u32, u32, u32),
+    label: &str,
+    ink: [u8; 4],
+    px: f32,
+) -> u32 {
+    let Some((set, px)) = set_as_written(label, w, px) else {
+        return 0;
+    };
+    let at = (x + w - set, y, set, h);
+    label_into(rgba, face_w, at, label, ink, px, false);
+    set
+}
+
+/// The box `label` fills when it is set as written in `w` at no more than `px`, and the size
+/// it is set at.
+fn set_as_written(label: &str, w: u32, px: f32) -> Option<(u32, f32)> {
+    let font = text::label_font()?;
     let layout = text::fit_as_written(font, label, w as f32, px, 12.0);
     // label_into fits the text to its box less 8, so the box gets those back.
     let set = text::line_width(font, label, layout.px, layout.tracking).ceil() as u32 + 2 + 8;
-    let set = set.min(w);
-    label_into(rgba, face_w, (x, y, set, h), label, ink, layout.px, false);
+    Some((set.min(w), layout.px))
 }
 
 /// Lays `src`, `w` by `h`, over the picture at `x`, `y` with its alpha.

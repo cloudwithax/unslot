@@ -91,3 +91,11 @@ fn a_level_set_while_shut_waits_for_the_open() {
     p.on_open();
     assert_eq!(step.load(Ordering::Relaxed), 9);
 }
+
+#[test]
+fn the_clock_is_set_on_the_panel_it_is_asked_of() {
+    let (mut p, _) = power();
+    assert_eq!(p.now(), 0, "the panel's own clock is not what is read");
+    p.set_clock(1_786_568_000);
+    assert_eq!(p.now(), 1_786_568_000, "the clock never reached the panel");
+}

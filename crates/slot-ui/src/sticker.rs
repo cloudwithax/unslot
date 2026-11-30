@@ -1,5 +1,6 @@
 use slot_gfx::{Draw, TexId};
 
+use crate::about::sticker_rect;
 use crate::art::render_svg;
 use crate::barcode::{code39, CODE39_NARROW, CODE39_WIDE};
 use crate::bitmaps;
@@ -312,21 +313,6 @@ fn wordmark(w: u32) -> Option<(Vec<u8>, (u32, u32))> {
     let size = tree.size();
     let h = (w as f32 * size.height() / size.width()).round() as u32;
     Some((render_svg(WORDMARK_SVG, w, h)?, (w, h)))
-}
-
-const STICKER_MARGIN: f32 = 16.0;
-
-pub fn sticker_rect(canvas: slot_gfx::Canvas) -> (f32, f32, f32, f32) {
-    let (w, h) = (STICKER_W as f32, STICKER_H as f32);
-    let room = canvas.w - 2.0 * STICKER_MARGIN;
-    let scale = (room / w).min(1.0);
-    let (w, h) = ((w * scale).round(), (h * scale).round());
-    (
-        canvas.centred(w).round(),
-        ((canvas.h - h) / 2.0).round(),
-        w,
-        h,
-    )
 }
 
 pub fn draw_sticker(canvas: slot_gfx::Canvas, face: Option<TexId>, out: &mut Vec<Draw>) {

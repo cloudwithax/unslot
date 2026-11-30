@@ -244,6 +244,10 @@ fn a_psp_game_goes_in_as_any_cart_does_for_slot_to_drive_ppsspp() {
         !d.path().join(".unslot-port").exists(),
         "slot quit for PPSSPP"
     );
+    assert!(
+        !a.may_spawn_core(),
+        "PPSSPP started before the UMD had spun and the screen gone black"
+    );
 }
 
 #[test]

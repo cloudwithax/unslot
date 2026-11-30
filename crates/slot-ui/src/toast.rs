@@ -26,11 +26,18 @@ pub enum Toast {
     NoBios,
     DpadStickOn,
     DpadStickOff,
+    /// The other device runs another version of unslot, another core, another game, a game this
+    /// end's core will not take, or the two games would not stay together.
+    SlotMismatch,
+    CoreMismatch,
+    GameMismatch,
+    GameRefused,
+    LinkDrifted,
     Palette(GbPalette),
 }
 
 impl Toast {
-    const FIXED: [Toast; 18] = [
+    const FIXED: [Toast; 23] = [
         Toast::StateSaved,
         Toast::StateLoaded,
         Toast::NeedsGpsp,
@@ -49,6 +56,11 @@ impl Toast {
         Toast::NoBios,
         Toast::DpadStickOn,
         Toast::DpadStickOff,
+        Toast::SlotMismatch,
+        Toast::CoreMismatch,
+        Toast::GameMismatch,
+        Toast::GameRefused,
+        Toast::LinkDrifted,
     ];
 
     pub fn all() -> Vec<Toast> {
@@ -96,6 +108,11 @@ impl Toast {
             Toast::NoBios => "BIOS missing",
             Toast::DpadStickOn => "D-Pad: Left Stick",
             Toast::DpadStickOff => "D-Pad: D-Pad",
+            Toast::SlotMismatch => "Unslot builds differ",
+            Toast::CoreMismatch => "Core does not match",
+            Toast::GameMismatch => "Game does not match",
+            Toast::GameRefused => "Core refuses the game",
+            Toast::LinkDrifted => "Games drifted apart",
             Toast::Palette(p) => p.label(),
         }
     }

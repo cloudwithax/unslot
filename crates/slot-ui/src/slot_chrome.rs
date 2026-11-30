@@ -79,6 +79,16 @@ const CATCH_IN: f32 = 0.42;
 const CATCH_OUT: f32 = 0.62;
 const CREEP: f32 = 0.03;
 
+/// A disc that turns inside a shell that stays still, as a UMD's does in its caddy: the disc is
+/// drawn turned under the shell, which has its window cut out, in place of the face.
+#[derive(Copy, Clone, PartialEq, Debug)]
+pub struct Spun {
+    pub disc: TexId,
+    pub shell: TexId,
+    /// Where the disc is drawn, x, y, w, h as fractions of the face (see `spin_at`).
+    pub at: (f32, f32, f32, f32),
+}
+
 pub struct SlotChrome<'a> {
     pub cart: &'a Cart,
     pub face: Option<TexId>,
@@ -89,6 +99,9 @@ pub struct SlotChrome<'a> {
     pub seat: f32,
     /// How far round a seated disc has spun, in radians.
     pub turn: f32,
+    /// What turns for a medium whose disc spins inside a still shell. Without it, the whole face
+    /// and what is behind it turn.
+    pub spun: Option<Spun>,
     pub alert: Option<(TexId, f32)>,
     pub dim: f32,
     pub screen: f32,
@@ -146,29 +159,11 @@ impl SlotChrome<'_> {
         let y = foot0 + (seated_foot - foot0) * travel - ch + canvas.extra();
         let cart_alpha = if seat >= 1.0 && !held { chrome } else { 1.0 };
         let turn = self.turn;
-        for tex in self.behind.into_iter().flatten() {
-            out.push(match turn != 0.0 {
-                true => Draw::Turned {
-                    x,
-                    y,
-                    w: cw,
-                    h: ch,
-                    tex,
-                    alpha: cart_alpha,
-                    turn,
-                },
-                false => Draw::Tex {
-                    x,
-                    y,
-                    w: cw,
-                    h: ch,
-                    tex,
-                    alpha: cart_alpha,
-                },
-            });
-        }
-        out.push(match self.face {
-            Some(tex) if turn != 0.0 => Draw::Turned {
+        // Only the disc turns inside a still shell; else the face turns whole.
+        let spun = self.spun.filter(|_| turn != 0.0 && self.face.is_some());
+        let whole = if spun.is_some() { 0.0 } else { turn };
+        let layer = |tex, turn| match turn != 0.0 {
+            true => Draw::Turned {
                 x,
                 y,
                 w: cw,
@@ -177,7 +172,7 @@ impl SlotChrome<'_> {
                 alpha: cart_alpha,
                 turn,
             },
-            Some(tex) => Draw::Tex {
+            false => Draw::Tex {
                 x,
                 y,
                 w: cw,
@@ -185,9 +180,28 @@ impl SlotChrome<'_> {
                 tex,
                 alpha: cart_alpha,
             },
-            None => {
+        };
+        for tex in self.behind.into_iter().flatten() {
+            out.push(layer(tex, whole));
+        }
+        match (self.face, spun) {
+            (Some(_), Some(s)) => {
+                let (dx, dy, dw, dh) = s.at;
+                out.push(Draw::Turned {
+                    x: x + dx * cw,
+                    y: y + dy * ch,
+                    w: dw * cw,
+                    h: dh * ch,
+                    tex: s.disc,
+                    alpha: cart_alpha,
+                    turn,
+                });
+                out.push(layer(s.shell, 0.0));
+            }
+            (Some(tex), None) => out.push(layer(tex, whole)),
+            (None, _) => {
                 let c = label_colour(&label_text(self.cart));
-                Draw::Rect {
+                out.push(Draw::Rect {
                     x,
                     y,
                     w: cw,
@@ -198,9 +212,9 @@ impl SlotChrome<'_> {
                         c[2] as f32 / 255.0,
                         cart_alpha,
                     ],
-                }
+                });
             }
-        });
+        }
 
         if let Some((tex, alpha)) = self.alert {
             let (w, h) = icon_box(ALERT_PX);

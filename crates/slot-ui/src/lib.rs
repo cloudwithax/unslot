@@ -1,3 +1,8 @@
+mod about;
+pub use about::{
+    about_face, about_rect, about_rows, battery_label, draw_about, size_label, sticker_rect,
+    AboutInfo, Storage, ABOUT_H, ABOUT_W,
+};
 mod app_pages;
 pub use app_pages::{
     files_grid, files_rows, gallery_grid, library_grid, reader_lines, reader_page, video_osd,
@@ -24,6 +29,7 @@ mod footer;
 mod hud;
 mod icon;
 mod keyboard;
+mod letter_picker;
 mod link_art;
 mod list_page;
 mod media;
@@ -42,6 +48,7 @@ mod shelf;
 mod shell;
 mod silhouette;
 mod slot_chrome;
+mod spin;
 mod sticker;
 pub mod text;
 mod text_page;
@@ -86,12 +93,18 @@ pub use keyboard::{
     keyboard_help_columns, keyboard_help_face, keyboard_text_face, Cap, KeyLayout, KeyTex,
     Keyboard, KeyboardFaces, KeyboardTex, Shortcut, Special, Typed, KEYBOARD_HELP_TITLE,
 };
+pub use letter_picker::{
+    draw_frost, draw_letter_picker, frost, letter_face, letter_grid, letter_panel,
+    letter_panel_face, letter_pill_face, shelf_letters, LetterFaces, LetterPicker,
+    LETTERS_CLOSE_MS, LETTERS_GLIDE_MS, LETTERS_HOLD_MS, LETTERS_IDLE_MS, LETTERS_OPEN_MS,
+    LETTER_CELL_H, LETTER_CELL_W,
+};
 pub use link_art::{
     link_art, LinkArt, ADAPTER_BASE_X, ADAPTER_BASE_Y, ADAPTER_H, ADAPTER_W, ARCS, ARROW_H,
     ARROW_LEFT_X, ARROW_RIGHT_X, ARROW_W, ARROW_Y, CLICKS_H, CLICKS_W, CLICKS_X, CLICKS_Y, PLUG_H,
     PLUG_TIP_X, PLUG_W, PORT_H, PORT_W, PORT_Y,
 };
-pub use list_page::{ListIcon, ListPage, ListRow, LIST_H, LIST_ROWS, LIST_W};
+pub use list_page::{draw_row_throbber, ListIcon, ListPage, ListRow, LIST_H, LIST_ROWS, LIST_W};
 pub use media::Media;
 pub use page::Legend;
 pub use picture_page::{PicturePage, PICTURE_H, PICTURE_W};
@@ -123,11 +136,12 @@ pub use shell::{
 pub use silhouette::{gb_silhouette, silhouette, GbShell};
 pub use slot_chrome::{
     draw_empty_slot, draw_slot_name, draw_slot_name_above, draw_slot_title, ease, edge, housing,
-    opening, recess, slot_name_y, SlotChrome, ALERT_PX, LIP_H, MOUTH_H, MOUTH_W,
+    opening, recess, slot_name_y, SlotChrome, Spun, ALERT_PX, LIP_H, MOUTH_H, MOUTH_W,
 };
+pub use spin::{spin_at, spin_faces, SpinFaces};
 pub use sticker::{
-    draw_sticker, head_rows, sticker_face, sticker_lines, sticker_rect, StickerFields, COPYRIGHT,
-    CREDITS, DC, FORK, HOME, ORIGIN, STICKER_H, STICKER_W,
+    draw_sticker, head_rows, sticker_face, sticker_lines, StickerFields, COPYRIGHT, CREDITS, DC,
+    FORK, HOME, ORIGIN, STICKER_H, STICKER_W,
 };
 pub use text_page::{wrap as wrap_text, TextPage, TEXT_LINES, TEXT_PX, TEXT_W};
 pub use toast::{line_toast_face, toast_box, toast_face, toast_rect, Toast};

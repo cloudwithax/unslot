@@ -12,7 +12,7 @@ pub const RUMBLE_MAX_MS: Millis = 150;
 use crate::app::{App, Buzz, Phase};
 use crate::audio::{opened_sink, AudioSink, Ring, Sfx};
 use crate::core::open_core;
-use crate::emu::{CoreState, EmuHandle, Speed};
+use crate::emu::{CoreState, EmuHandle, LinkPlay, Speed};
 use crate::frames::FrameRef;
 use crate::input::{dpad_as_stick, Pad};
 use crate::persist;
@@ -294,9 +294,9 @@ impl Session {
         }
         if let Some((client_id, transport)) = self.app.take_link_transport() {
             match &self.emu {
-                Some(emu) => match self.app.link_player() {
-                    Some(player) => emu.begin_cable(player, transport),
-                    None => emu.begin_link(client_id, transport),
+                Some(emu) => match self.app.link_play(client_id) {
+                    LinkPlay::CoreLink => emu.begin_link(client_id, transport),
+                    play => emu.begin_cable(play, transport),
                 },
                 None => eprintln!("slot: link: a transport arrived with no core to run it"),
             }
@@ -356,7 +356,9 @@ impl Session {
             self.reload_for_link(&stem, serial);
         }
         if self.app.link_active() {
-            if self.emu.as_ref().is_some_and(EmuHandle::bios_mismatch) {
+            if let Some(fail) = self.emu.as_ref().and_then(EmuHandle::netplay_fail) {
+                self.bridge_link(|app| app.netplay_refused(fail));
+            } else if self.emu.as_ref().is_some_and(EmuHandle::bios_mismatch) {
                 self.bridge_link(|app| app.bios_mismatch());
             } else if self.emu.as_ref().is_some_and(EmuHandle::peer_ended) {
                 self.bridge_link(|app| app.peer_ended());

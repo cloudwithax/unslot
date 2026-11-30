@@ -410,6 +410,39 @@ impl Core {
         platform.spec().cores.contains(&self)
     }
 
+    /// Whether this core can hold a netplay session: it runs the whole machine off the pad it
+    /// is given and its state goes over the wire in one piece, so two devices stepping the same
+    /// frame from the same state stay together. Left out: the cores that draw with the GPU or
+    /// run in a thread of their own, the computers a second pad cannot drive, the systems with
+    /// one controller, and the Game Boy family's cores, which link inside the core itself.
+    /// PCSX ReARMed is left out too: its DynaRec runs a block in the interpreter while a thread
+    /// of its own compiles it, so how far the two machines get in a frame hangs on the clock,
+    /// and two H700s parted again within seconds of every resync.
+    pub fn netplay(self) -> bool {
+        matches!(
+            self,
+            Core::Fceumm
+                | Core::Snes9x
+                | Core::GenesisPlusGx
+                | Core::Picodrive
+                | Core::MednafenPceFast
+                | Core::MednafenPce
+                | Core::MednafenSupergrafx
+                | Core::Fbneo
+                | Core::Mame2003Plus
+                | Core::Mame2003
+                | Core::Neocd
+                | Core::Stella2014
+                | Core::Stella
+                | Core::A5200
+                | Core::Prosystem
+                | Core::Gearcoleco
+                | Core::Freeintv
+                | Core::O2em
+                | Core::Fmsx
+        )
+    }
+
     pub fn default_for(platform: Platform) -> Core {
         platform.spec().cores[0]
     }

@@ -104,6 +104,111 @@ fn a_disc_spins_and_goes_dark_before_its_core_may_start() {
     assert!(matches!(a.phase(), Phase::Playing { .. }));
 }
 
+/// How black the frame has gone: a full-canvas black rectangle's alpha, or 0.
+fn black_over(out: &[Draw]) -> f32 {
+    out.iter()
+        .filter_map(|d| match *d {
+            Draw::Rect {
+                x: 0.0,
+                y: 0.0,
+                w,
+                h,
+                colour: [0.0, 0.0, 0.0, alpha],
+            } if w >= OUT_W as f32 && h >= OUT_H as f32 => Some(alpha),
+            _ => None,
+        })
+        .fold(0.0, f32::max)
+}
+
+#[test]
+fn a_umd_spins_its_disc_in_a_still_caddy_and_goes_dark_before_ppsspp_may_start() {
+    let mut a = app_with_platforms(&[(Platform::Psp, "Lumines"), (Platform::Psp, "Patapon")]);
+    let face = TexId::from_raw(900);
+    let (disc, shell) = (TexId::from_raw(901), TexId::from_raw(902));
+    a.set_faces(vec![face, TexId::from_raw(903)]);
+    a.set_spin_faces("Lumines".into(), disc, shell);
+    a.apply(Action::Insert);
+    assert!(!a.may_spawn_core(), "PPSSPP started over the insert");
+    for _ in 0..60 {
+        a.update(1.0 / 60.0);
+    }
+    assert!(
+        !a.may_spawn_core(),
+        "PPSSPP may start before the UMD has spun"
+    );
+    let out = frame(&a);
+    let (under, _, turn) = turned_at(&out, disc).expect("the disc is not turning");
+    assert!(turn > 0.0, "the disc is seated but still");
+    assert!(turned_at(&out, shell).is_none(), "the caddy turned with it");
+    let (over, _) = tex_at(&out, shell).expect("the caddy is not drawn");
+    assert!(under < over, "the disc is drawn over its caddy");
+    assert!(
+        tex_at(&out, face).is_none() && turned_at(&out, face).is_none(),
+        "the whole face is drawn over the split one"
+    );
+    assert_eq!(black_over(&out), 0.0, "the screen went dark mid-spin");
+
+    while !a.may_spawn_core() {
+        a.update(1.0 / 60.0);
+    }
+    assert!(
+        black_over(&frame(&a)) > 0.99,
+        "PPSSPP may start before the screen is black"
+    );
+    assert!(matches!(a.phase(), Phase::Inserting { .. }));
+    a.on_core_ready();
+    a.update(1.0 / 60.0);
+    assert!(matches!(a.phase(), Phase::Playing { .. }));
+    a.update(1.0 / 60.0);
+    let dark = black_over(&frame(&a));
+    assert!(
+        dark > 0.0 && dark < 1.0,
+        "the game cut in rather than opening out of black: {dark}"
+    );
+}
+
+#[test]
+fn a_umd_whose_disc_is_not_split_yet_stays_still_rather_than_spin_its_caddy() {
+    let mut a = app_with_platforms(&[(Platform::Psp, "Lumines"), (Platform::Psp, "Patapon")]);
+    let face = TexId::from_raw(900);
+    a.set_faces(vec![face, TexId::from_raw(903)]);
+    a.set_spin_faces("Patapon".into(), TexId::from_raw(901), TexId::from_raw(902));
+    a.apply(Action::Insert);
+    for _ in 0..60 {
+        a.update(1.0 / 60.0);
+    }
+    let out = frame(&a);
+    assert!(turned_at(&out, face).is_none(), "the whole caddy spun");
+    assert!(tex_at(&out, face).is_some(), "the UMD is not in the slot");
+    assert!(
+        !a.may_spawn_core(),
+        "a still UMD let PPSSPP start before the dark"
+    );
+}
+
+#[test]
+fn a_bare_disc_still_turns_whole() {
+    let mut a = app_with_platforms(&[
+        (Platform::Dreamcast, "Crazy Taxi 2"),
+        (Platform::Dreamcast, "Zzz"),
+    ]);
+    let face = TexId::from_raw(900);
+    a.set_faces(vec![face, TexId::from_raw(903)]);
+    a.set_spin_faces(
+        "Crazy Taxi 2".into(),
+        TexId::from_raw(901),
+        TexId::from_raw(902),
+    );
+    a.apply(Action::Insert);
+    for _ in 0..60 {
+        a.update(1.0 / 60.0);
+    }
+    let out = frame(&a);
+    let (_, _, turn) = turned_at(&out, face).expect("the disc is not turning");
+    assert!(turn > 0.0);
+    assert!(turned_at(&out, TexId::from_raw(901)).is_none());
+}
+
 #[test]
 fn a_cart_may_start_its_core_as_it_goes_in() {
     let mut a = app_with_carts(&["Emerald"]);

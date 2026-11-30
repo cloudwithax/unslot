@@ -19,20 +19,23 @@ use slot_ui::{
     draw_keyboard, draw_keyboard_legends, draw_slot_name, draw_slot_name_above, draw_sticker, ease,
     footer_ink, grown, lid_at, lid_from, lift_of, on_board, repeat_gap, shelf_cart_at, shift_down,
     BezelArt, ButtonLegend, ClockPicker, Draw, FfState, Hud, HudKind, Icon, KeyLayout, Keyboard,
-    KeyboardTex, Legend, LinkBadge, ListIcon, ListPage, ListRow, Media, Millis, Mould, PicturePage,
-    Placed, Polaroids, PowerChoice, QrPage, QuickMenu, QuickMenuFaces, QuickRow, QuickValue,
-    Refusal, Shelf, SlotChrome, TexId, TextPage, Toast, Typed, CART_W, CHIP_H, CHIP_U, CHIP_V,
-    CHIP_W, HINT_EDGE, HOP_LIFT, MOUTH_H, REPEAT_DELAY_MS, SHADOW_H, SHADOW_W, SOCKET_H, SOCKET_U,
-    SOCKET_V, SOCKET_W, TURN_PAD,
+    KeyboardTex, Legend, LetterFaces, LetterPicker, LinkBadge, ListIcon, ListPage, ListRow, Media,
+    Millis, Mould, PicturePage, Placed, Polaroids, PowerChoice, QrPage, QuickMenu, QuickMenuFaces,
+    QuickRow, QuickValue, Refusal, Shelf, SlotChrome, Spun, TexId, TextPage, Toast, Typed, CART_W,
+    CHIP_H, CHIP_U, CHIP_V, CHIP_W, HINT_EDGE, HOP_LIFT, LETTERS_HOLD_MS, MOUTH_H, REPEAT_DELAY_MS,
+    SHADOW_H, SHADOW_W, SOCKET_H, SOCKET_U, SOCKET_V, SOCKET_W, TURN_PAD,
 };
 
 use crate::apps::music::Music;
 use crate::apps::{Apps, Done as AppDone};
 use crate::audio::Sfx;
 use crate::bluetooth::{Bluetooth, BtBusy, BtView};
+use crate::cable::Reject;
 use crate::cast::{Cast, CastBusy, CastView};
+use crate::clock::{self, Keep};
 use crate::core_downloads::{CoreDownloads, CoresView};
 use crate::core_picker::{Chip, CorePicker, Outcome, Press};
+use crate::emu::LinkPlay;
 use crate::input::remap::{self, Remap, Scope};
 use crate::kiosk::{self, KioskMainRow, KioskPage};
 use crate::link_kind::{link_carried, link_kind, serial_option, LinkKind};
@@ -125,8 +128,6 @@ const FACES_WAIT_MS: Millis = 1500;
 
 const ALERT_HOLD: f32 = 0.45;
 const ALERT_GONE: f32 = 0.9;
-
-const CLOCK_FLOOR: i64 = 1_577_836_800;
 
 pub enum PendingUndo {
     Save {
@@ -450,6 +451,14 @@ pub enum Phase {
     },
 }
 
+/// Which picture stands behind the shelf, for the letters' glass to blur.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum Ground {
+    Default,
+    Blur,
+    Own,
+}
+
 /// A page of RomM's.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum RommPage {
@@ -626,15 +635,23 @@ pub struct App {
     orphaned: Vec<TexId>,
     play_held: Option<Millis>,
     held_dir: Option<(Btn, Millis, usize)>,
+    /// The direction held along the shelf and since when: held long enough, it opens the letters.
+    letters_hold: Option<(Btn, Millis)>,
+    letters: Option<LetterPicker>,
+    letter_faces: Option<LetterFaces>,
+    letter_frost: Option<TexId>,
     refusal: Option<Refusal>,
     refused_from: Option<f32>,
     alert_face: Option<TexId>,
     shutdown_faces: Vec<(TexId, u32, u32)>,
+    /// The disc and the cut-open shell of the highlighted cart, by its stem, for a medium whose
+    /// disc turns inside a still shell.
+    spin_faces: Option<(String, TexId, TexId)>,
     core_picker: Option<CorePicker>,
     core_board_face: Option<TexId>,
     core_interior_face: Option<TexId>,
     core_lid_face: Option<TexId>,
-    core_faces_stem: Option<String>,
+    core_faces_stem: Option<(Platform, String)>,
     core_socket_faces: Vec<TexId>,
     core_chip_faces: Vec<TexId>,
     core_blank_chip_face: Option<TexId>,
@@ -723,6 +740,7 @@ pub struct App {
     states_from_menu: bool,
     menu_tap: Option<(Millis, Option<QuickRow>)>,
     sticker_face: Option<TexId>,
+    about_face: Option<TexId>,
     ground: Option<TexId>,
     blur: Option<TexId>,
     wallpaper: Option<TexId>,
@@ -748,6 +766,8 @@ pub struct App {
     panel: (u32, u32),
     game_ready: bool,
     clock: f64,
+    /// The card's memory of the time, so a flat battery does not take the clock with it.
+    clock_keep: Keep,
     power: Option<Power>,
     idle: crate::idle::IdleTimer,
     dozed_at: Millis,
@@ -955,10 +975,15 @@ impl App {
             orphaned: Vec::new(),
             play_held: None,
             held_dir: None,
+            letters_hold: None,
+            letters: None,
+            letter_faces: None,
+            letter_frost: None,
             refusal: None,
             refused_from: None,
             alert_face: None,
             shutdown_faces: Vec::new(),
+            spin_faces: None,
             core_picker: None,
             core_board_face: None,
             core_interior_face: None,
@@ -1041,6 +1066,7 @@ impl App {
             states_from_menu: false,
             menu_tap: None,
             sticker_face: None,
+            about_face: None,
             ground: None,
             blur: None,
             wallpaper: None,
@@ -1064,6 +1090,7 @@ impl App {
             panel: (0, 0),
             game_ready: false,
             clock: 0.0,
+            clock_keep: Keep::unknown(),
             power: None,
             dozed_at: 0,
             art_asleep: false,
@@ -1161,6 +1188,7 @@ impl App {
         app.root = Some(root.to_path_buf());
         app.loading = loading;
         app.state = read_slot_state(root);
+        app.clock_keep = Keep::load(root);
         app.hostname = crate::baseos::configured_hostname(root);
         let wifi = Wifi::for_card(root);
         if app.state.wifi {
@@ -1213,7 +1241,9 @@ impl App {
                 app.shelf_at = at;
             }
         }
-        if app.state.clock_set {
+        // A card that knows the time never asks for it, even if the player never confirmed it:
+        // the mark is only there when some run knew the clock, and this boot puts it back.
+        if app.state.clock_set || app.clock_keep.mark().is_some() {
             app.start();
         } else {
             app.phase = clock_screen(system_secs(), 0, false);
@@ -1332,6 +1362,7 @@ impl App {
         self.shelf_platform = slot_ui::Printed::default();
         self.slot_letter = None;
         self.slot_name = SlotName::Waiting;
+        self.letters_hold = None;
     }
 
     fn track_held_dir(&mut self, action: Action) {
@@ -1405,6 +1436,7 @@ impl App {
                     direction
                 }
             }
+            Phase::Shelf if self.letters_open() => direction,
             Phase::Shelf => vertical && self.core_picker.is_none(),
             Phase::Polaroids { .. } => !vertical,
             Phase::Playing { .. } => vertical && self.in_game_menu.is_some(),
@@ -1429,6 +1461,121 @@ impl App {
         }
         self.slot_letter = Some(letter);
         self.slot_name = SlotName::Waiting;
+    }
+
+    fn letters_open(&self) -> bool {
+        self.letters.as_ref().is_some_and(|p| !p.closing())
+    }
+
+    /// The letters on the shelf, opened by holding along it, so a long shelf is a jump away.
+    /// A shelf filed under one letter has nothing to jump between.
+    fn open_letters(&mut self) {
+        let shelf = self.shelf();
+        let letters = slot_ui::shelf_letters(shelf.carts.iter().map(Cart::shelf_name));
+        if letters.len() < 2 {
+            return;
+        }
+        let lit = shelf
+            .carts
+            .get(shelf.index)
+            .map_or('#', |c| slot_store::initial(c.shelf_name()));
+        self.letters = Some(LetterPicker::open(letters, lit, self.now()));
+        // The press that opened them is still down: it neither scrolls on nor steps the letters.
+        self.shelf_mut().release_hold();
+        self.held_dir = None;
+        self.play_held = None;
+        self.cue(Sfx::Open);
+    }
+
+    fn letters_input(&mut self, action: Action) {
+        let now = self.now();
+        let Some(picker) = &mut self.letters else {
+            return;
+        };
+        picker.touch(now);
+        match action {
+            Action::GbaDown(Btn::Left) | Action::ShelfLeft => picker.step(-1, now),
+            Action::GbaDown(Btn::Right) | Action::ShelfRight => picker.step(1, now),
+            Action::GbaDown(Btn::Up) => picker.rows(-1, now),
+            Action::GbaDown(Btn::Down) => picker.rows(1, now),
+            Action::GbaDown(Btn::A) | Action::Insert => {
+                let letter = picker.lit();
+                picker.close(now);
+                self.jump_to_letter(letter);
+            }
+            Action::GbaDown(Btn::B) | Action::QuickMenu | Action::GameMenu => picker.close(now),
+            _ => {}
+        }
+    }
+
+    /// Puts the shelf on the first cart filed under `letter` while the carts are faded away,
+    /// with the letter where the system's name goes, as Up and Down do.
+    fn jump_to_letter(&mut self, letter: char) {
+        let Some(i) = self
+            .shelf()
+            .carts
+            .iter()
+            .position(|c| slot_store::initial(c.shelf_name()) == letter)
+        else {
+            return;
+        };
+        if i == self.shelf().index {
+            return;
+        }
+        self.shelf_mut().select(i);
+        if self.slot_letter != Some(letter) {
+            self.shelf_platform = slot_ui::Printed::default();
+        }
+        self.slot_letter = Some(letter);
+        self.slot_name = SlotName::Waiting;
+    }
+
+    /// Opens the letters once a direction has been held long enough, and puts them away once
+    /// left alone, closed, or the shelf is gone.
+    fn letters_timers(&mut self) {
+        let now = self.now();
+        if !self.on_shelf() {
+            self.letters_hold = None;
+            self.letters = None;
+            return;
+        }
+        if let Some((_, since)) = self.letters_hold {
+            if self.core_picker.is_some() || self.letters_open() {
+                self.letters_hold = None;
+            } else if now.saturating_sub(since) >= LETTERS_HOLD_MS {
+                self.letters_hold = None;
+                self.open_letters();
+            }
+        }
+        if self.letters.as_ref().is_some_and(|p| p.idle(now)) {
+            if let Some(picker) = &mut self.letters {
+                picker.close(now);
+            }
+            self.cue(Sfx::Back);
+        }
+        if self.letters.as_ref().is_some_and(|p| p.finished(now)) {
+            self.letters = None;
+        }
+    }
+
+    /// How far the letters have taken the shelf's place, eased, 0 with them away.
+    fn letters_level(&self) -> f32 {
+        self.letters
+            .as_ref()
+            .map_or(0.0, |p| ease(p.openness(self.now())))
+    }
+
+    pub fn letter_picker(&self) -> Option<&LetterPicker> {
+        self.letters.as_ref()
+    }
+
+    pub fn set_letter_faces(&mut self, faces: LetterFaces) {
+        self.letter_faces = Some(faces);
+    }
+
+    /// The blurred picture behind the shelf, for the letters' glass, or None with none behind it.
+    pub fn set_letter_frost(&mut self, frost: Option<TexId>) {
+        self.letter_frost = frost;
     }
 
     fn slot_name_alpha(&self) -> f32 {
@@ -1520,6 +1667,9 @@ impl App {
         let utc = self.utc_secs() + moved;
         if let Some(power) = &mut self.power {
             power.set_clock(utc);
+        }
+        if let Some(root) = self.root.clone() {
+            self.clock_keep.sure(&root, utc);
         }
         self.state.utc_offset_min = offset as i16;
         self.state.clock_set = true;
@@ -2274,14 +2424,27 @@ impl App {
         slot_ui::draw_slot_title(canvas, self.shelf_title, alpha, out);
     }
 
-    fn draw_background(&self, out: &mut Vec<Draw>) {
-        let face = match &self.state.wallpaper {
+    /// Which picture is behind the shelf: the wallpaper picked, or the default one standing in
+    /// while it is not ready.
+    pub fn shown_ground(&self) -> Option<Ground> {
+        let default = self.ground.map(|_| Ground::Default);
+        match &self.state.wallpaper {
             WallpaperPick::None => None,
-            WallpaperPick::Default => self.ground,
-            WallpaperPick::Random if !self.random_drawn() => self.ground,
-            WallpaperPick::Blur => self.blur.or(self.ground),
-            WallpaperPick::File(_) | WallpaperPick::Random => self.wallpaper.or(self.ground),
-        };
+            WallpaperPick::Default => default,
+            WallpaperPick::Random if !self.random_drawn() => default,
+            WallpaperPick::Blur => self.blur.map(|_| Ground::Blur).or(default),
+            WallpaperPick::File(_) | WallpaperPick::Random => {
+                self.wallpaper.map(|_| Ground::Own).or(default)
+            }
+        }
+    }
+
+    fn draw_background(&self, out: &mut Vec<Draw>) {
+        let face = self.shown_ground().and_then(|g| match g {
+            Ground::Default => self.ground,
+            Ground::Blur => self.blur,
+            Ground::Own => self.wallpaper,
+        });
         draw_ground(self.canvas(), face, out);
         let alpha = tint_alpha(self.state.wallpaper_tint);
         if alpha > 0.0 && self.own_wallpaper_shown() {
@@ -2371,6 +2534,10 @@ impl App {
 
     pub fn set_sticker_face(&mut self, face: TexId) {
         self.sticker_face = Some(face);
+    }
+
+    pub fn set_about_face(&mut self, face: TexId) {
+        self.about_face = Some(face);
     }
 
     pub fn set_clock_faces(&mut self, line: TexId, hint: TexId) {
@@ -3203,6 +3370,18 @@ impl App {
         self.sync_link_badge();
     }
 
+    /// Clears a transient link-loss countdown once the peer answers again, restoring the healthy
+    /// badge before `LINK_LOST_MS` tears the session down.
+    pub fn peer_back(&mut self) {
+        let cleared = self
+            .link
+            .as_mut()
+            .is_some_and(|session| session.lost_at.take().is_some());
+        if cleared {
+            self.sync_link_badge();
+        }
+    }
+
     pub fn bios_mismatch(&mut self) {
         if !self.link_active() {
             return;
@@ -3212,6 +3391,37 @@ impl App {
             .map_or(self.last_role, LinkRow::from_client_id);
         self.end_link();
         self.hud.toast(Toast::BiosMismatch, self.now());
+        self.unplug(role);
+    }
+
+    /// How a session over the link runs the two machines for this game, this end being the one
+    /// `client_id` names. Whether the game may link at all is settled when the menu opens; this
+    /// is the shape the session itself takes, for the emu thread to run.
+    pub fn link_play(&self, client_id: u16) -> LinkPlay {
+        match (self.link_player, self.platform) {
+            // mGBA runs both machines itself, and the joiner is the pair's second machine.
+            (Some(player), _) => LinkPlay::Paired { player },
+            // A Game Boy Advance core links the two consoles itself, over its own wire protocol.
+            (None, Platform::Gba) => LinkPlay::CoreLink,
+            // Every other system plays as two copies of one core: the host is player 1, on
+            // port 0, and the joiner player 2, on port 1.
+            (None, _) => LinkPlay::Lockstep {
+                player: u8::from(client_id != 0),
+            },
+        }
+    }
+
+    /// The other device runs something this one cannot play with, or the two games would not
+    /// stay together: the session ends and the screen says why.
+    pub fn netplay_refused(&mut self, fail: Reject) {
+        if !self.link_active() {
+            return;
+        }
+        let role = self
+            .link_client_id()
+            .map_or(self.last_role, LinkRow::from_client_id);
+        self.end_link();
+        self.hud.toast(refusal_toast(fail), self.now());
         self.unplug(role);
     }
 
@@ -3229,6 +3439,11 @@ impl App {
 
     pub fn link_badge(&self) -> LinkBadge {
         self.hud.link()
+    }
+
+    /// Which way this game's link is drawn: a link cable, or the wireless adapter.
+    pub fn link_hardware(&self) -> LinkKind {
+        self.link_hardware
     }
 
     pub fn set_link_badge_faces(&mut self, faces: Vec<TexId>) {
@@ -3256,8 +3471,9 @@ impl App {
         power.set_backlight(self.state.brightness);
         self.headphones = power.headphones();
         self.hud.set_headphones(self.headphones);
+        self.restore_clock(&mut power);
         let secs = power.now();
-        if matches!(self.phase, Phase::SetClock { .. }) || secs < CLOCK_FLOOR {
+        if matches!(self.phase, Phase::SetClock { .. }) || secs < clock::CLOCK_FLOOR {
             self.phase = clock_screen(secs, 0, false);
         }
         self.copy_card_log(&power);
@@ -3265,6 +3481,24 @@ impl App {
         self.battery_at = self.now();
         self.charge_at = self.now();
         self.last_led = None;
+    }
+
+    /// Puts the clock back to the last time the card was sure of when the kernel came up without
+    /// one, as it does after a battery has been flat. The time put back is behind by however long
+    /// the handheld lay dead, so it is corrected from the network once the Wi-Fi is up.
+    fn restore_clock(&mut self, power: &mut Power) {
+        let Some(root) = self.root.as_deref() else {
+            return;
+        };
+        let Some(secs) = self.clock_keep.restore(root, power) else {
+            return;
+        };
+        eprintln!("slot: clock: put back to {secs}, the last time the card knew");
+    }
+
+    /// Where a correction may come from. Tests hand this a time rather than reach the network.
+    pub fn set_net_time(&mut self, source: Box<dyn clock::NetTime>) {
+        self.clock_keep.set_net_time(source);
     }
 
     fn copy_card_log(&self, power: &Power) {
@@ -3431,6 +3665,7 @@ impl App {
     }
 
     pub fn restart(&mut self) {
+        self.save_clock();
         self.settle_saves();
         if let Some(power) = &mut self.power {
             power.restart();
@@ -3439,6 +3674,7 @@ impl App {
 
     /// Settles the saves before slot exits, for whatever started it to start it again.
     pub fn reload(&mut self) {
+        self.save_clock();
         self.settle_saves();
     }
 
@@ -3452,6 +3688,7 @@ impl App {
         self.finish_play_session();
         self.remember_shelf();
         self.flush_resume();
+        self.save_clock();
         self.settle_saves();
     }
 
@@ -3802,6 +4039,10 @@ impl App {
         self.refuse_seated();
     }
 
+    pub fn selected_cart(&self) -> Option<&Cart> {
+        self.shelf().carts.get(self.shelf().index)
+    }
+
     pub fn selected_stem(&self) -> Option<&str> {
         if !self.shelf_visible(self.shelf_at) {
             return None;
@@ -3817,6 +4058,7 @@ impl App {
     }
 
     pub fn poweroff(&mut self) {
+        self.save_clock();
         self.settle_saves();
         if let Some(power) = &mut self.power {
             power.poweroff();
@@ -3843,9 +4085,10 @@ impl App {
                 .count()
         };
         let (depth, spot) = match &self.phase {
-            Phase::Shelf => match &self.core_picker {
-                Some(picker) => (1, format!("{:?}", picker.seat())),
-                None => (0, self.shelf().index.to_string()),
+            Phase::Shelf => match (&self.core_picker, &self.letters) {
+                (Some(picker), _) => (1, format!("{:?}", picker.seat())),
+                (None, Some(letters)) if !letters.closing() => (1, letters.lit().to_string()),
+                (None, _) => (0, self.shelf().index.to_string()),
             },
             Phase::QuickMenu { row } => (1 + hops(*row), format!("{row:?}")),
             Phase::About => (2, String::new()),
@@ -4026,10 +4269,14 @@ impl App {
         if self.adjust(action) {
             return;
         }
-        match action {
-            Action::GbaUp(Btn::Left) => self.shelf_mut().release_left(),
-            Action::GbaUp(Btn::Right) => self.shelf_mut().release_right(),
-            _ => {}
+        if let Action::GbaUp(b @ (Btn::Left | Btn::Right)) = action {
+            if self.letters_hold.is_some_and(|(held, _)| held == b) {
+                self.letters_hold = None;
+            }
+            match b {
+                Btn::Left => self.shelf_mut().release_left(),
+                _ => self.shelf_mut().release_right(),
+            }
         }
         if self.game_menu.is_some() {
             return self.game_menu_input(action);
@@ -4066,15 +4313,21 @@ impl App {
         let now = self.now();
         match self.phase {
             Phase::Shelf => match action {
+                _ if self.letters_open() => self.letters_input(action),
                 Action::GbaDown(Btn::Start) if !self.kiosk.active && self.core_picker.is_none() => {
                     self.open_core_picker()
                 }
                 _ if self.core_picker.is_some() => self.core_picker_input(action),
                 Action::GbaDown(Btn::Up) => self.jump_letter(-1),
                 Action::GbaDown(Btn::Down) => self.jump_letter(1),
-                Action::ShelfLeft | Action::GbaDown(Btn::Left) => self.shelf_mut().hold_left(now),
-                Action::ShelfRight | Action::GbaDown(Btn::Right) => {
-                    self.shelf_mut().hold_right(now)
+                Action::ShelfLeft => self.shelf_mut().hold_left(now),
+                Action::ShelfRight => self.shelf_mut().hold_right(now),
+                Action::GbaDown(b @ (Btn::Left | Btn::Right)) => {
+                    self.letters_hold = Some((b, now));
+                    match b {
+                        Btn::Left => self.shelf_mut().hold_left(now),
+                        _ => self.shelf_mut().hold_right(now),
+                    }
                 }
                 Action::QuickMenu if self.kiosk.active => self.open_kiosk_unlock(),
                 Action::QuickMenu => self.open_quick_menu(),
@@ -5441,7 +5694,7 @@ impl App {
                     Some(Stage::Available(_)) => self.with_updates(|u| u.download(part)),
                     // BaseOS puts what was downloaded in as the device starts again.
                     Some(Stage::Ready(_)) => self.begin_restart(),
-                    Some(Stage::Checking | Stage::Downloading(..)) => {}
+                    Some(Stage::Checking | Stage::Downloading(..) | Stage::Verifying(_)) => {}
                     _ => self.with_updates(Updates::check),
                 }
                 cursor
@@ -5465,6 +5718,8 @@ impl App {
             Stage::UpToDate => "Up to date".into(),
             Stage::Available(version) => format!("{version} available"),
             Stage::Downloading(_, pct) => format!("{pct}%"),
+            // The throbber beside it says it is still going (see `draw_update_throbber`).
+            Stage::Verifying(_) => "Verifying".into(),
             Stage::Ready(_) => "Ready to install".into(),
         };
         let parts = v.parts();
@@ -5482,14 +5737,15 @@ impl App {
             .iter()
             .filter_map(|p| v.track(*p).map(|t| (*p, &t.stage)))
             .collect();
-        let downloading = stages.iter().find_map(|(p, s)| match s {
+        let fetching = stages.iter().find_map(|(p, s)| match s {
             Stage::Downloading(version, _) => {
                 Some(format!("Downloading {} {version}...", p.name()))
             }
+            Stage::Verifying(version) => Some(format!("Verifying {} {version}...", p.name())),
             _ => None,
         });
         let status = match () {
-            _ if downloading.is_some() => downloading.unwrap_or_default(),
+            _ if fetching.is_some() => fetching.unwrap_or_default(),
             _ if v.error.is_some() => v.error.clone().unwrap_or_default(),
             _ if stages.iter().any(|(_, s)| matches!(s, Stage::Ready(_))) => {
                 "Installs when the device restarts. Keep the power connected".into()
@@ -5515,7 +5771,7 @@ impl App {
             .and_then(|p| v.track(*p));
         let mut legends = vec![back_legend()];
         match picked.map(|t| &t.stage) {
-            Some(Stage::Checking | Stage::Downloading(..)) => {}
+            Some(Stage::Checking | Stage::Downloading(..) | Stage::Verifying(_)) => {}
             Some(Stage::Available(version)) => {
                 legends.push(Legend::new(ButtonLegend::Y, "Check Again"));
                 legends.push(Legend::new(ButtonLegend::A, &format!("Download {version}")));
@@ -5719,6 +5975,33 @@ impl App {
                 watching || matches!(self.phase, Phase::Playing { .. } | Phase::Inserting { .. }),
             );
         }
+    }
+
+    /// Writes the time down every so often, and corrects a clock that was only put back at boot
+    /// once DHCP has handed the Wi-Fi an address.
+    fn tend_clock(&mut self) {
+        let now = self.now();
+        let online = self.wifi_view.ip.is_some();
+        let Some(root) = self.root.as_deref() else {
+            return;
+        };
+        let Some(power) = self.power.as_mut() else {
+            return;
+        };
+        self.clock_keep.tick(root, power, now, online);
+    }
+
+    /// Writes the time down before slot stops being written to for a while, so a handheld that
+    /// goes flat on the shelf loses the last few minutes of the clock rather than all of it.
+    fn save_clock(&mut self) {
+        let now = self.now();
+        let Some(root) = self.root.as_deref() else {
+            return;
+        };
+        let Some(secs) = self.power.as_ref().map(Power::now) else {
+            return;
+        };
+        self.clock_keep.save(root, secs, now);
     }
 
     fn open_upload(&mut self) {
@@ -6033,6 +6316,13 @@ impl App {
 
     pub fn wifi_view(&self) -> &WifiView {
         &self.wifi_view
+    }
+
+    /// Sets the Wi-Fi view directly, detaching any background radio thread; tests use this to
+    /// stage intermediate states such as an associated link still waiting on DHCP.
+    pub fn set_wifi_view(&mut self, view: WifiView) {
+        self.wifi = None;
+        self.wifi_view = view;
     }
 
     fn network_rows(&self) -> Vec<NetRow> {
@@ -7746,6 +8036,7 @@ impl App {
             self.cores_view = cores.view();
         }
         self.check_online();
+        self.tend_clock();
         self.take_uploads();
         self.tend_music();
         if let Some(scraper) = &self.scraper {
@@ -7899,6 +8190,7 @@ impl App {
             }
         }
         self.take_rescan();
+        self.letters_timers();
         self.play_hold();
         self.repeat_held_dir();
         let offer = self.undo_label();
@@ -7913,7 +8205,9 @@ impl App {
             video: self.apps.as_ref().is_some_and(|apps| matches!(apps.screen(), Some(crate::apps::Screen::Video(v)) if v.error.is_none() && !v.paused() && !v.ended())),
             music: self.music.as_ref().is_some_and(Music::is_playing),
             casting: self.cast_view.casting.is_some(),
-            downloading: matches!(self.updates_view.unslot.stage, Stage::Downloading(..))
+            downloading: [Part::Unslot, Part::BaseOs]
+                .into_iter()
+                .any(|p| self.updates_view.track(p).is_some_and(|t| t.stage.fetching()))
                 || self.cores_view.downloading.is_some()
                 || !self.cores_view.queued.is_empty(),
         };
@@ -8651,7 +8945,7 @@ impl App {
                 }
             }
         }
-        if self.on_shelf() && self.core_picker.is_none() {
+        if self.on_shelf() && self.core_picker.is_none() && self.letters.is_none() {
             if let Some(carts) = self.rescanned.take() {
                 self.restock_games(carts);
             }
@@ -8953,8 +9247,8 @@ impl App {
         self.refusal.is_some_and(|r| r.active(now))
     }
 
-    /// When into the insert its core may start: at once, but for a disc, once it has spun and
-    /// the screen has gone black.
+    /// When into the insert its core may start: at once, but for a disc or a UMD, once it has
+    /// spun and the screen has gone black.
     fn spawn_at(&self) -> f32 {
         let Phase::Inserting {
             cart,
@@ -8965,7 +9259,7 @@ impl App {
             return 0.0;
         };
         match self.shelf().find(cart) {
-            Some((c, _, _)) if Media::of(c.platform) == Some(Media::Disc) => {
+            Some((c, _, _)) if Media::of(c.platform).is_some_and(Media::spins) => {
                 INSERT_S + SPIN_S + DARK_S
             }
             _ => 0.0,
@@ -9125,20 +9419,42 @@ impl App {
                         draw_empty_slot(self.canvas(), self.slot_faces, out);
                     }
                     _ => {
-                        self.shelf()
-                            .draw(self.canvas(), self.shelf_shake(), self.slot_faces, out);
+                        // The carts fade into the frosted wallpaper as the letters come up.
+                        let letters = self.letters_level();
+                        let shown = 1.0 - letters;
+                        if shown > 0.0 {
+                            self.shelf().draw_row(
+                                self.canvas(),
+                                None,
+                                self.shelf_shake(),
+                                0.0,
+                                shown,
+                                out,
+                            );
+                        }
+                        slot_ui::draw_frost(self.canvas(), self.letter_frost, letters, out);
+                        draw_empty_slot(self.canvas(), self.slot_faces, out);
                         draw_slot_name(
                             self.canvas(),
                             self.shelf_platform,
-                            self.slot_name_alpha(),
+                            self.slot_name_alpha() * shown,
                             out,
                         );
                         slot_ui::draw_slot_title(
                             self.canvas(),
                             self.shelf_title,
-                            self.title_alpha(),
+                            self.title_alpha() * shown,
                             out,
                         );
+                        if let (Some(picker), Some(faces)) = (&self.letters, &self.letter_faces) {
+                            slot_ui::draw_letter_picker(
+                                self.canvas(),
+                                picker,
+                                faces,
+                                self.now(),
+                                out,
+                            );
+                        }
                     }
                 }
                 draw_footer(
@@ -9165,6 +9481,7 @@ impl App {
             Phase::About => {
                 slot_ui::draw_menu_ground(self.canvas(), self.menu_ground(), out);
                 draw_sticker(self.canvas(), self.sticker_face, out);
+                slot_ui::draw_about(self.canvas(), self.about_face, out);
                 self.draw_menu_footer(out);
                 return;
             }
@@ -9514,14 +9831,38 @@ impl App {
         slot_ui::draw_menu_ground(self.canvas(), self.menu_ground(), out);
         if let Some((tex, w, h)) = self.page_face {
             let canvas = self.canvas();
+            let at = (
+                canvas.centred(w as f32).round(),
+                ((canvas.h - h as f32) / 2.0).floor(),
+            );
             out.push(Draw::Tex {
-                x: canvas.centred(w as f32).round(),
-                y: ((canvas.h - h as f32) / 2.0).floor(),
+                x: at.0,
+                y: at.1,
                 w: w as f32,
                 h: h as f32,
                 tex,
                 alpha: 1.0,
             });
+            if let Phase::Updates { cursor } = self.phase {
+                self.draw_update_throbber(at, cursor, out);
+            }
+        }
+    }
+
+    /// The throbber on the row of a download being verified, which has no count to show.
+    fn draw_update_throbber(&self, page: (f32, f32), cursor: usize, out: &mut Vec<Draw>) {
+        let v = &self.updates_view;
+        let rows = || {
+            [Part::Unslot, Part::BaseOs]
+                .into_iter()
+                .filter_map(|p| v.track(p))
+        };
+        let n = rows().count();
+        for (row, t) in rows().enumerate() {
+            if let Stage::Verifying(_) = t.stage {
+                let cursor = cursor.min(n - 1);
+                slot_ui::draw_row_throbber(page, (n, cursor, row), self.now(), out);
+            }
         }
     }
 
@@ -9602,6 +9943,7 @@ impl App {
             scale,
             seat: 1.0,
             turn: 0.0,
+            spun: None,
             alert: None,
             dim: 0.0,
             screen: 0.0,
@@ -9692,6 +10034,15 @@ impl App {
         };
         let alpha = self.alert_alpha();
         let (rest, scale) = self.shelf().selected_at(self.canvas());
+        let at = Media::of(cart.platform).and_then(slot_ui::spin_at);
+        let spun = match (&self.spin_faces, at) {
+            (Some((built, disc, shell)), Some(at)) if built == stem => Some(Spun {
+                disc: *disc,
+                shell: *shell,
+                at,
+            }),
+            _ => None,
+        };
         SlotChrome {
             cart,
             face,
@@ -9699,7 +10050,12 @@ impl App {
             rest,
             scale,
             seat: self.seat(),
-            turn: self.disc_turn(),
+            // A caddy whose disc has not been cut out of it stays still rather than spin whole.
+            turn: match at.is_some() && spun.is_none() {
+                true => 0.0,
+                false => self.disc_turn(),
+            },
+            spun,
             alert: self.alert_face.filter(|_| alpha > 0.0).map(|t| (t, alpha)),
             dim,
             screen: self.screen,
@@ -9749,7 +10105,13 @@ impl App {
     pub fn set_core_board_faces(&mut self, board: TexId, lid: TexId) {
         self.core_board_face = Some(board);
         self.core_lid_face = Some(lid);
-        self.core_faces_stem = self.selected_stem().map(str::to_string);
+        self.core_faces_stem = self.selected_cart().map(|c| (c.platform, c.stem.clone()));
+    }
+
+    /// The disc and cut-open shell `stem`'s face was split into, which turn and stay still as
+    /// it spins up in the slot.
+    pub fn set_spin_faces(&mut self, stem: String, disc: TexId, shell: TexId) {
+        self.spin_faces = Some((stem, disc, shell));
     }
 
     pub fn set_core_part_faces(
@@ -10229,9 +10591,12 @@ impl App {
         }
         self.close_game_menu();
         self.core_picker = None;
+        self.letters = None;
+        self.letters_hold = None;
         if matches!(self.phase, Phase::Doze { .. }) {
             return;
         }
+        self.save_clock();
         self.state_writer.flush();
         self.finish_play_session();
         self.flush_resume();
@@ -10670,8 +11035,11 @@ impl App {
 
     fn core_faces_ready(&self) -> bool {
         self.core_faces_stem
-            .as_deref()
-            .is_some_and(|stem| self.selected_stem() == Some(stem))
+            .as_ref()
+            .is_some_and(|(platform, stem)| {
+                self.selected_cart()
+                    .is_some_and(|c| c.platform == *platform && c.stem == *stem)
+            })
     }
 
     fn core_picker_input(&mut self, action: Action) {
@@ -10700,6 +11068,22 @@ impl App {
         }
         if self.link_active() {
             return self.refuse();
+        }
+        // The Game Boy family links inside one core, on the GBA through the cores' own link or
+        // mGBA's pair of machines and on the Game Boy through mGBA's pair, which slot has no
+        // path of its own for; every other system plays as two copies of one core stepped
+        // together, which needs a second controller and a core that can be stepped that way.
+        if self.platform != Platform::Gba {
+            if !self.platform.netplay(self.core) {
+                self.hud.toast(Toast::NoLink, self.now());
+                return;
+            }
+            // There is no link cable to plug a Super Nintendo into, so the screen shows the
+            // wireless way of it, which is the one with nothing to plug in.
+            self.link_hardware = LinkKind::Wireless;
+            self.warm_radio();
+            self.game_menu = Some(GameMenu::Pick(self.last_role));
+            return;
         }
         if self.core == Core::Mgba {
             let wireless = self
@@ -10842,16 +11226,26 @@ impl App {
     }
 
     fn link_switchable(&self, stem: &str) -> bool {
-        self.auto_link(stem).is_some_and(|(cart, auto)| {
-            serial_option(self.link_hardware.other(), auto, &cart.code, &cart.title)
-                != serial_option(self.link_hardware, auto, &cart.code, &cart.title)
-        })
+        // Only a Game Boy Advance has two ways to link: a cable, or a Wireless Adapter.
+        self.platform == Platform::Gba
+            && self.auto_link(stem).is_some_and(|(cart, auto)| {
+                serial_option(self.link_hardware.other(), auto, &cart.code, &cart.title)
+                    != serial_option(self.link_hardware, auto, &cart.code, &cart.title)
+            })
     }
 
     fn pick_link(&mut self, role: LinkRow) {
         let Some(stem) = self.seated().map(str::to_string) else {
             return;
         };
+        // A netplay session runs the core the game is already on and sets nothing on it, so
+        // there is nothing to load again: it starts as it stands.
+        if self.platform != Platform::Gba {
+            return self.start_link(
+                LinkStarter::spawn(role.role(), link_port()),
+                role.client_id(),
+            );
+        }
         let loaded = self.link_loaded.unwrap_or("auto");
         if self.core == Core::Mgba {
             let player = role.client_id() as u8;
@@ -10971,8 +11365,13 @@ impl App {
                 self.begin_link(starting.client_id);
                 self.link_transport = Some((starting.client_id, Box::new(link)));
             }
-            Some(LinkProgress::Failed(LinkFail::Cancelled)) => self.game_menu = None,
+            Some(LinkProgress::Failed(LinkFail::Cancelled)) => {
+                self.game_menu = None;
+                self.cool_radio();
+            }
             Some(LinkProgress::Failed(fail)) => {
+                // The failure panel only offers OK, so the Wi-Fi need not wait for it.
+                self.cool_radio();
                 let (role, worked) = self.working_role(starting.client_id);
                 self.game_menu = Some(GameMenu::Failed {
                     role,
@@ -11578,4 +11977,86 @@ fn free_stamp(ring: &StateRing, now: i64) -> String {
 fn next_minutes(value: u8, choices: &[u8], right: bool) -> u8 {
     let at = choices.iter().position(|n| *n == value).unwrap_or(0);
     choices[(at + if right { 1 } else { choices.len() - 1 }) % choices.len()]
+}
+
+/// What the screen says when a netplay session is refused or given up.
+fn refusal_toast(fail: Reject) -> Toast {
+    match fail {
+        Reject::Protocol => Toast::SlotMismatch,
+        Reject::Core => Toast::CoreMismatch,
+        Reject::Rom => Toast::GameMismatch,
+        Reject::State => Toast::GameRefused,
+        Reject::Drift => Toast::LinkDrifted,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_cart(platform: Platform, stem: &str) -> Cart {
+        Cart {
+            platform,
+            stem: stem.to_string(),
+            rom: PathBuf::from(format!("Games/{}/{stem}.iso", platform.dir_name())),
+            label: None,
+            title: String::new(),
+            code: String::new(),
+            shell: None,
+        }
+    }
+
+    #[test]
+    fn peer_back_clears_transient_loss_and_preserves_the_session() {
+        let mut app = App::new(vec![test_cart(Platform::Gba, "Emerald")]);
+        app.phase = Phase::Playing {
+            cart: "Emerald".into(),
+        };
+        app.begin_link(0);
+        assert_eq!(app.link_badge(), LinkBadge::Hosting);
+
+        app.peer_lost();
+        assert_eq!(app.link_badge(), LinkBadge::HostingLost);
+        for _ in 0..60 {
+            app.update(1.0 / 60.0);
+        }
+        assert!(app.link_active());
+        assert_eq!(app.link_badge(), LinkBadge::HostingLost);
+
+        // Peer recovers before LINK_LOST_MS expires: countdown clears and badge heals.
+        app.peer_back();
+        assert_eq!(app.link_badge(), LinkBadge::Hosting);
+        for _ in 0..180 {
+            app.update(1.0 / 60.0);
+        }
+        assert!(
+            app.link_active(),
+            "a recovered session was still torn down after LINK_LOST_MS"
+        );
+        assert_eq!(app.link_badge(), LinkBadge::Hosting);
+    }
+
+    #[test]
+    fn selected_cart_and_core_faces_distinguish_duplicate_stems_across_platforms() {
+        let mut app = App::new(vec![
+            test_cart(Platform::PlayStation, "Final Fantasy Tactics"),
+            test_cart(Platform::Psp, "Final Fantasy Tactics"),
+        ]);
+        assert_eq!(
+            app.selected_cart().map(|c| (c.platform, c.stem.as_str())),
+            Some((Platform::PlayStation, "Final Fantasy Tactics"))
+        );
+        app.set_core_board_faces(TexId::from_raw(1), TexId::from_raw(2));
+        assert!(app.core_faces_ready());
+
+        app.apply(Action::GbaDown(Btn::R1));
+        assert_eq!(
+            app.selected_cart().map(|c| (c.platform, c.stem.as_str())),
+            Some((Platform::Psp, "Final Fantasy Tactics"))
+        );
+        assert!(
+            !app.core_faces_ready(),
+            "PS1 core faces were reused for a PSP cart with the same stem"
+        );
+    }
 }

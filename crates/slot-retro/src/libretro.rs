@@ -816,6 +816,8 @@ pub struct LibretroCore {
     loaded: bool,
     /// The state's size and the save chip's when it was asked.
     state_size: Option<(usize, usize)>,
+    /// What the core calls itself and its version, for a netplay peer to check.
+    id: (String, String),
     _lib: Library,
 }
 
@@ -948,6 +950,12 @@ impl LibretroCore {
             })
             .unwrap_or_default();
         let need_fullpath = info.need_fullpath;
+        let id = unsafe {
+            (
+                c_str(info.library_name).unwrap_or_default().to_string(),
+                c_str(info.library_version).unwrap_or_default().to_string(),
+            )
+        };
         let mut host = Box::new(Host {
             video: vec![0; VIDEO_BYTES],
             size: (GBA_W, GBA_H),
@@ -1002,6 +1010,7 @@ impl LibretroCore {
             extensions,
             loaded: false,
             state_size: None,
+            id,
             _lib: lib,
         })
     }
@@ -1340,6 +1349,15 @@ impl RetroCore for LibretroCore {
     fn stop_link(&mut self) {
         let _a = Active::bind(&mut self.host);
         unsafe { halt_link() };
+    }
+
+    fn core_id(&self) -> (String, String) {
+        self.id.clone()
+    }
+
+    fn use_second_port(&mut self) {
+        let _active = Active::bind(&mut self.host);
+        unsafe { (self.api.set_controller_port_device)(1, DEVICE_JOYPAD) };
     }
 
     fn memory_map(&self) -> (*const c_void, u32) {

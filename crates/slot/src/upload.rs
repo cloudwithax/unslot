@@ -366,7 +366,7 @@ fn json_string(s: &str) -> String {
 /// The room left where `path` is going, from the nearest folder of it that is there.
 fn free_bytes(path: &Path) -> Option<u64> {
     let dir = path.ancestors().find(|d| d.is_dir())?;
-    crate::port_runtime::free_bytes(dir)
+    crate::disk::free_bytes(dir)
 }
 
 /// Writes the body beside `dest` and moves it into place once it is all there.

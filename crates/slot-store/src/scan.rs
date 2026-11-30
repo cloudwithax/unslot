@@ -220,18 +220,17 @@ pub fn sort_key(stem: &str) -> (u8, String) {
 fn group_of(stem: &str) -> u8 {
     match stem.chars().find(|c| !c.is_whitespace()) {
         Some(c) if c.is_ascii_digit() => 0,
-        Some(c) if c.is_alphabetic() => 1,
+        Some(c) if c.is_ascii_alphabetic() => 1,
         _ => 2,
     }
 }
 
+/// The shelf bucket for `stem`: `'A'..='Z'` for ASCII letters, `'#'` for digits, symbols and
+/// non-Latin scripts so the letter picker never exceeds 27 entries or asks the font for glyphs
+/// it does not carry.
 pub fn initial(stem: &str) -> char {
-    match group_of(stem) {
-        1 => stem
-            .chars()
-            .find(|c| !c.is_whitespace())
-            .and_then(|c| c.to_uppercase().next())
-            .unwrap_or('#'),
+    match stem.chars().find(|c| !c.is_whitespace()) {
+        Some(c) if c.is_ascii_alphabetic() => c.to_ascii_uppercase(),
         _ => '#',
     }
 }

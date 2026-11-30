@@ -9,18 +9,19 @@ use slot_input::{InputSource, Millis};
 use slot_power::{Platform, Power};
 use slot_store::{format_stamp, Appearance, BezelPick, Platform as Console};
 use slot_ui::{
-    badge_face, bezel_face, chip_face, chip_shadow_face, core_button_legends, date_time,
-    default_game_bezel_face, footer_ink, hint_face, icon_face, keyboard_cap_faces, keyboard_faces,
-    keyboard_text_face, link_button_legends, menu_face, mould_shadow, photo_face, quick_caret_face,
-    quick_label_face, quick_legend_faces, quick_pointer_face, rebuild_count_face,
-    rebuild_title_face, set_clock_hint_face, slot_back, slot_back_light, slot_front,
-    slot_front_light, socket_face, sticker_face, time_text, title_face, toast_face, value_face,
-    wallpaper_face, word_ink, BezelArt, CartFace, GbShell, Icon, KeyLayout, KeyTex, Keyboard,
+    about_face, badge_face, bezel_face, chip_face, chip_shadow_face, core_button_legends,
+    date_time, default_game_bezel_face, footer_ink, hint_face, icon_face, keyboard_cap_faces,
+    keyboard_faces, keyboard_text_face, letter_face, letter_panel_face, letter_pill_face,
+    link_button_legends, menu_face, mould_shadow, photo_face, quick_caret_face, quick_label_face,
+    quick_legend_faces, quick_pointer_face, rebuild_count_face, rebuild_title_face,
+    set_clock_hint_face, slot_back, slot_back_light, slot_front, slot_front_light, socket_face,
+    sticker_face, time_text, title_face, toast_face, value_face, wallpaper_face, word_ink,
+    AboutInfo, BezelArt, CartFace, GbShell, Icon, KeyLayout, KeyTex, Keyboard, LetterFaces,
     LinkBadge, Mould, PowerChoice, QuickMenuFaces, QuickRow, QuickValue, RebuildScreen,
     StickerFields, Toast, UndoFace, ALERT_PX, BOLT_PX, HUD_ICON_PX, HUD_INK, LEGEND,
 };
 
-use crate::app::{App, LinkRow, Phase};
+use crate::app::{App, Ground, LinkRow, Phase};
 use crate::build_info::Build;
 use crate::cart_faces::CartFaces;
 use crate::face_builder::FaceBuilder;
@@ -84,9 +85,9 @@ pub struct Frontend {
     rebuild_faces: RebuildFaces,
     link_art: LinkArtBuilder,
     link_art_done: bool,
-    core_asked: Option<String>,
+    core_asked: Option<(Console, String)>,
     core_tex: CoreTextures,
-    core_built: Option<String>,
+    core_built: Option<(Console, String)>,
     undo_tex: Option<TexId>,
     switcher: Switcher,
     fps: FpsCounter,
@@ -98,6 +99,7 @@ pub struct Frontend {
     quick_boot_logo: QuickTheme,
     quick_hostname: QuickTheme,
     wallpaper: WallpaperSync,
+    letters: LetterSync,
     page: PageSync,
     keyboard: KeyboardSync,
     trophies: TrophySync,
@@ -188,15 +190,36 @@ impl Default for ShaderSync {
 struct WallpaperSync {
     tex: Option<TexId>,
     image: Option<String>,
+    /// The wallpaper blurred small, for the letters' glass, made as it is read.
+    frost: Option<UndoFace>,
     label: String,
     dim: Option<TexId>,
     lit: Option<TexId>,
+}
+
+/// The letters' pictures: each letter made once, the box for as many as the shelf has, and the
+/// blurred picture behind them.
+#[derive(Default)]
+struct LetterSync {
+    glyphs: std::collections::HashMap<char, [TexId; 2]>,
+    panel: Option<TexId>,
+    panel_size: (u32, u32),
+    panel_for: Option<(usize, usize)>,
+    pill: Option<(TexId, u32, u32)>,
+    shown: Vec<char>,
+    frost: Option<TexId>,
+    frost_of: Option<(Option<Ground>, Option<String>)>,
 }
 
 #[derive(Default)]
 struct AboutFace {
     tex: Option<TexId>,
     battery: Option<u8>,
+    panel: Option<TexId>,
+    info: Option<AboutInfo>,
+    /// When the panel's readings were last taken. None while About is closed, so opening it
+    /// takes them afresh.
+    read_at: Option<Millis>,
 }
 
 #[derive(Default)]
@@ -358,6 +381,7 @@ impl Frontend {
             quick_boot_logo: QuickTheme::default(),
             quick_hostname: QuickTheme::default(),
             wallpaper: WallpaperSync::default(),
+            letters: LetterSync::default(),
             page: PageSync::default(),
             keyboard: KeyboardSync::default(),
             trophies: TrophySync::default(),
@@ -844,6 +868,12 @@ impl Frontend {
             true,
         );
         sync_wallpaper(self.session.app_mut(), compositor, &mut self.wallpaper);
+        sync_letters(
+            self.session.app_mut(),
+            compositor,
+            &mut self.letters,
+            &self.wallpaper,
+        );
         sync_page(self.session.app_mut(), compositor, &mut self.page);
         sync_keyboard(self.session.app_mut(), compositor, &mut self.keyboard);
         sync_trophies(self.session.app_mut(), compositor, &mut self.trophies);
@@ -1026,7 +1056,17 @@ impl Frontend {
         let dt = self.last.elapsed().as_secs_f32();
         self.last = Instant::now();
         let _update = ft::span(ev::SESSION_UPDATE, 0);
+        self.sync_link_recovery();
         self.session.update(dt);
+        self.sync_link_recovery();
+    }
+
+    /// Clears a transient link-loss countdown on the app whenever the emulator reports the peer
+    /// back, keeping `app` in sync with `EmuHandle::link_lost`.
+    fn sync_link_recovery(&mut self) {
+        if self.session.app().link_active() && self.session.emu().is_some_and(|e| !e.link_lost()) {
+            self.session.app_mut().peer_back();
+        }
     }
 
     pub fn app(&self) -> &crate::app::App {
@@ -1047,7 +1087,9 @@ impl Frontend {
             .set_menu_dpad_display(input.menu_dpad_display());
         self.session.set_sticks(input.sticks());
         self.session.feed(events, now);
+        self.sync_link_recovery();
         self.session.update(dt);
+        self.sync_link_recovery();
     }
 
     pub fn now_ms(&self) -> Millis {
@@ -1493,6 +1535,7 @@ fn sync_wallpaper(app: &mut App, compositor: &mut Compositor, state: &mut Wallpa
     let shown = app.shown_wallpaper();
     if state.image != shown {
         state.image = shown.clone();
+        state.frost = None;
         if let Some(name) = &shown {
             if let Some(rgba) = app
                 .root()
@@ -1511,6 +1554,7 @@ fn sync_wallpaper(app: &mut App, compositor: &mut Compositor, state: &mut Wallpa
                     }
                 };
                 app.set_wallpaper(id);
+                state.frost = Some(slot_ui::frost(&rgba, OUT_W, OUT_H));
             }
         }
     }
@@ -1527,6 +1571,74 @@ fn sync_wallpaper(app: &mut App, compositor: &mut Compositor, state: &mut Wallpa
     let lit = upload(compositor, &mut state.lit, lit);
     app.set_quick_wallpaper_faces((dim, dim_size.0, dim_size.1), (lit, lit_size.0, lit_size.1));
     state.label = label;
+}
+
+/// Makes the letters' pictures as they open: each letter the first time a shelf has it, the box
+/// when its rows or columns change, and the frosted picture when what is behind the shelf does.
+fn sync_letters(
+    app: &mut App,
+    compositor: &mut Compositor,
+    state: &mut LetterSync,
+    wallpaper: &WallpaperSync,
+) {
+    let Some(letters) = app.letter_picker().map(|p| p.letters().to_vec()) else {
+        return;
+    };
+    let ground = app.shown_ground();
+    let behind = (
+        ground,
+        wallpaper
+            .image
+            .clone()
+            .filter(|_| ground == Some(Ground::Own)),
+    );
+    if state.frost_of.as_ref() != Some(&behind) {
+        let made = match ground {
+            Some(Ground::Default) => slot_ui::default_background(),
+            Some(Ground::Blur) => slot_ui::blur_background(),
+            Some(Ground::Own) | None => None,
+        }
+        .map(|rgba| slot_ui::frost(rgba, OUT_W, OUT_H));
+        let frost = match ground {
+            Some(Ground::Own) => wallpaper.frost.as_ref(),
+            _ => made.as_ref(),
+        };
+        let tex = frost.map(|f| upload_rgba(compositor, &mut state.frost, f.w, f.h, &f.rgba));
+        app.set_letter_frost(tex);
+        state.frost_of = Some(behind);
+    }
+    if state.shown == letters {
+        return;
+    }
+    for &letter in &letters {
+        state.glyphs.entry(letter).or_insert_with(|| {
+            [false, true].map(|lit| {
+                let f = letter_face(letter, lit);
+                compositor.create_texture(f.w, f.h, &f.rgba)
+            })
+        });
+    }
+    let grid = slot_ui::letter_grid(letters.len());
+    if state.panel_for != Some(grid) {
+        let face = letter_panel_face(letters.len());
+        state.panel_size = (face.w, face.h);
+        upload(compositor, &mut state.panel, face);
+        state.panel_for = Some(grid);
+    }
+    let pill = *state.pill.get_or_insert_with(|| {
+        let f = letter_pill_face();
+        (compositor.create_texture(f.w, f.h, &f.rgba), f.w, f.h)
+    });
+    let (Some(panel), (pw, ph)) = (state.panel, state.panel_size) else {
+        return;
+    };
+    app.set_letter_faces(LetterFaces {
+        glyphs: letters.iter().map(|c| state.glyphs[c]).collect(),
+        letters: letters.clone(),
+        panel: (panel, pw, ph),
+        pill,
+    });
+    state.shown = letters;
 }
 
 fn sync_quick_clock(app: &mut App, compositor: &mut Compositor, state: &mut QuickClock) {
@@ -1605,7 +1717,21 @@ fn sync_quick_palette(app: &mut App, compositor: &mut Compositor, state: &mut Qu
 
 fn sync_about(app: &mut App, compositor: &mut Compositor, state: &mut AboutFace) {
     if !matches!(app.phase(), Phase::About) {
+        state.read_at = None;
         return;
+    }
+    let now = app.now();
+    if state
+        .read_at
+        .is_none_or(|at| now.saturating_sub(at) >= crate::about::POLL_MS)
+    {
+        state.read_at = Some(now);
+        let info = crate::about::info(app);
+        if state.info.as_ref() != Some(&info) {
+            let id = upload(compositor, &mut state.panel, about_face(&info));
+            app.set_about_face(id);
+            state.info = Some(info);
+        }
     }
     let battery = app.battery().map(|b| b.percent);
     if state.tex.is_some() && state.battery == battery {
@@ -1622,36 +1748,49 @@ fn sync_about(app: &mut App, compositor: &mut Compositor, state: &mut AboutFace)
     app.set_sticker_face(id);
 }
 
-/// The textures the core picker reuses from one cart to the next.
+/// The textures the core picker reuses from one cart to the next, and a UMD's disc and shell.
 #[derive(Default)]
 struct CoreTextures {
     interior: Option<TexId>,
     board: Option<TexId>,
     lid: Option<TexId>,
+    disc: Option<TexId>,
+    shell: Option<TexId>,
+}
+
+fn request_core_faces(
+    app: &App,
+    builder: &FaceBuilder,
+    asked: &mut Option<(Console, String)>,
+    built: &mut Option<(Console, String)>,
+) -> Option<(Console, String)> {
+    let highlighted = app.selected_cart().map(|c| (c.platform, c.stem.clone()));
+    if highlighted.is_some() && *asked != highlighted {
+        if let Some(cart) = app.selected_cart() {
+            builder.request(cart.clone());
+        }
+        *asked = highlighted.clone();
+        *built = None;
+    }
+    highlighted
 }
 
 fn sync_core_picker(
     app: &mut App,
     compositor: &mut Compositor,
     builder: &FaceBuilder,
-    asked: &mut Option<String>,
+    asked: &mut Option<(Console, String)>,
     tex: &mut CoreTextures,
-    built: &mut Option<String>,
+    built: &mut Option<(Console, String)>,
 ) {
-    let highlighted = app.selected_stem().map(str::to_string);
-    if highlighted.is_some() && *asked != highlighted {
-        if let Some(cart) = app
-            .carts()
-            .find(|c| highlighted.as_deref() == Some(c.stem.as_str()))
-        {
-            builder.request(cart.clone());
-        }
-        *asked = highlighted.clone();
-    }
+    let highlighted = request_core_faces(app, builder, asked, built);
     let Some(faces) = builder.take() else {
         return;
     };
-    if highlighted.as_deref() != Some(faces.stem.as_str()) || *built == highlighted {
+    let Some((platform, stem)) = &highlighted else {
+        return;
+    };
+    if faces.platform != *platform || *stem != faces.stem || *built == highlighted {
         return;
     }
     let interior_id = upload_rgba(
@@ -1677,7 +1816,24 @@ fn sync_core_picker(
         &faces.lid.rgba,
     );
     app.set_core_board_faces(board_id, lid_id);
-    *built = Some(faces.stem);
+    if let Some(spin) = &faces.spin {
+        let disc = upload_rgba(
+            compositor,
+            &mut tex.disc,
+            spin.disc.w,
+            spin.disc.h,
+            &spin.disc.rgba,
+        );
+        let shell = upload_rgba(
+            compositor,
+            &mut tex.shell,
+            spin.shell.w,
+            spin.shell.h,
+            &spin.shell.rgba,
+        );
+        app.set_spin_faces(faces.stem.clone(), disc, shell);
+    }
+    *built = Some((*platform, faces.stem));
 }
 
 #[derive(Default)]
@@ -1914,4 +2070,69 @@ fn quick_label_rows() -> (Vec<QuickRow>, Vec<usize>) {
         )
         .collect();
     (unique, of)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use slot_input::{Action, Btn};
+    use slot_store::Cart;
+    use std::path::PathBuf;
+
+    fn cart(platform: Console, stem: &str) -> Cart {
+        Cart {
+            platform,
+            stem: stem.to_string(),
+            rom: PathBuf::from(format!("Games/{}/{stem}.iso", platform.dir_name())),
+            label: None,
+            title: String::new(),
+            code: String::new(),
+            shell: None,
+        }
+    }
+
+    #[test]
+    fn duplicate_stem_on_ps1_does_not_suppress_psp_umd_spin_faces() {
+        let mut app = App::new(vec![
+            cart(Console::PlayStation, "Final Fantasy Tactics"),
+            cart(Console::Psp, "Final Fantasy Tactics"),
+        ]);
+        let builder = FaceBuilder::spawn();
+        let mut asked = None;
+        let mut built = None;
+
+        let ps1 = request_core_faces(&app, &builder, &mut asked, &mut built);
+        assert_eq!(
+            ps1,
+            Some((Console::PlayStation, "Final Fantasy Tactics".into()))
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let ps1_faces = loop {
+            if let Some(f) = builder.take() {
+                break f;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for PS1 faces");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert!(ps1_faces.spin.is_none());
+        built = ps1;
+
+        // Switching to PSP with the identical stem must re-request the PSP cart and build UMD spin.
+        app.apply(Action::GbaDown(Btn::R1));
+        let psp = request_core_faces(&app, &builder, &mut asked, &mut built);
+        assert_eq!(psp, Some((Console::Psp, "Final Fantasy Tactics".into())));
+        assert_eq!(built, None);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let psp_faces = loop {
+            if let Some(f) = builder.take() {
+                break f;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for PSP faces");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert!(
+            psp_faces.spin.is_some(),
+            "PSP cart with same stem as PS1 cart did not produce UMD spin faces"
+        );
+    }
 }
