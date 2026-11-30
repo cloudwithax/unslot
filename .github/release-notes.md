@@ -1,7 +1,10 @@
 ## Changes
 
-- **RetroShelf linking & sync fix**: fixed `Input validation failed` when linking a handheld to [RetroShelf](https://retroshelf.org) (`completeLink` now sends RetroShelf's supported `platform` values — `nextui` on TrimUI A133P and `anbernic` on H700 — with unslot in `metadata`), fixed canonical device slugs for TrimUI Brick Pro / Smart Pro and Anbernic RG34XX SP / RG35XX Pro / RG40XX H & V, and cleaned up `syncSessions` payloads.
-- Includes everything from `v2.18.0` (Playtime & RetroShelf, dedicated built-in app screens & NES-grey app carts, TrimUI A133P S3 deep sleep + RTC auto power-off, flicker-free fast PSP & DS, exact content frame rate, hideable shelves, and PICO-8 / PS1 / PortMaster / ScreenScraper fixes).
+- **Two-Player Wi-Fi Netplay**: play two-player lockstep netplay over Wi-Fi across NES, FDS, SNES, Genesis, Master System, SG-1000, Sega CD, 32X, PC Engine / CD / SuperGrafx, Arcade / CPS-1/2/3 / Neo Geo / Neo Geo CD, Atari 2600/5200/7800, ColecoVision, Intellivision, Odyssey² and MSX (hold **SELECT + MENU** in-game to Host or Join, with game/core handshake checks and automatic desync detection & resync).
+- **H700 XX PSP Performance Fix**: gated PPSSPP's offscreen `EGLPbufferSurface` to PowerVR (A133P) and added `GL_BGRA_EXT` readback on ARM Mali-G31, fixing the v2.18.x H700 PSP slowdown and boosting H700 PSP performance ~31% over v2.17.0.
+- **No More Core Audio Pitch-Up / Speed-Up Spikes**: removed the +5.26% DRC pitch cliff (`±0.5%` inaudible clamp), isolated UI SFX from the game audio ring, made slow ALSA codec opens non-blocking with automatic recentering, and reset pacing/ring cleanly across launch, pause/resume, fast-forward, rewind, and load state.
+- **UI & Built-in Apps Polish**: Playtime redesigned to match `slot`'s native `ListPage` UI with cart/disc art down the left side; built-in apps (Files, Books, Manuals, Gallery, Music) restyled on the Gallery desk look and scaled for every panel; settings pages sorted A–Z with toggles/pickers first; shelf letter-jump picker (hold Left/Right 3 s); PSP UMD spin + fade; About support panel & live storage meter; and `Verifying` throbber on updates.
+- **USB-C Audio & Reliability Fixes**: automatic USB-C DAC audio routing, flat-battery clock recovery (`Config/clock` + HTTP `Date`), Wi-Fi recovery after cancelled/failed link sessions, cancelling in-flight RetroAchievements loads on eject, and GB/GBC no-link fix.
 
 The full list is in [CHANGELOG.md](https://github.com/cloudwithax/unslot/blob/$TAG/CHANGELOG.md).
 
