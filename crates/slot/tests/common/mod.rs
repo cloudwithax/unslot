@@ -633,10 +633,11 @@ fn seated(root: &Path, snapshot: Box<dyn Snapshot>, state: SlotState) -> App {
 }
 
 /// A zip with each file stored as it is, as an EPUB may be.
-pub fn stored_zip(files: &[(&str, &str)]) -> Vec<u8> {
+pub fn stored_zip<B: AsRef<[u8]>>(files: &[(&str, B)]) -> Vec<u8> {
     let mut out = Vec::new();
     let mut central = Vec::new();
     for (name, body) in files {
+        let body = body.as_ref();
         let at = out.len() as u32;
         let head = |sig: u32, out: &mut Vec<u8>, central: bool| {
             out.extend(sig.to_le_bytes());
@@ -652,7 +653,7 @@ pub fn stored_zip(files: &[(&str, &str)]) -> Vec<u8> {
         };
         head(0x0403_4b50, &mut out, false);
         out.extend(name.as_bytes());
-        out.extend(body.as_bytes());
+        out.extend(body);
         head(0x0201_4b50, &mut central, true);
         central.extend([0; 6]);
         central.extend(0u32.to_le_bytes());

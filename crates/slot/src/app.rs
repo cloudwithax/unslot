@@ -353,6 +353,16 @@ pub enum Phase {
         cart: String,
         t: f32,
     },
+    /// A built-in app's cart going in, before its screen comes on.
+    AppInserting {
+        cart: String,
+        t: f32,
+    },
+    /// A built-in app's screen gone off, and its cart coming back out.
+    AppEjecting {
+        cart: String,
+        t: f32,
+    },
     Polaroids {
         cart: String,
     },
@@ -527,6 +537,8 @@ pub enum PageModel {
     Picture(PicturePage),
     Video(crate::apps::VideoModel),
     App(slot_ui::AppPage),
+    /// A built-in app's screen, filling the canvas.
+    Screen(slot_ui::AppPage),
 }
 
 /// The random wallpaper, once one has been looked for.
@@ -822,6 +834,9 @@ pub struct App {
     /// Whether Game Art can ask ScreenScraper, read at boot and after a sign in.
     ss_state: SsState,
     page_face: Option<(TexId, u32, u32)>,
+    /// The built-in app in the slot, and how far its screen is on.
+    app_cart: String,
+    app_power: f32,
     keyboard_tex: Option<KeyboardTex>,
     trophy_textures: Option<slot_ui::TrophyTextures>,
     /// The trophy room's carousel of the scope's games, which the face builder fills.
@@ -1111,6 +1126,8 @@ impl App {
             relabelled: Vec::new(),
             ss_state: SsState::Off,
             page_face: None,
+            app_cart: String::new(),
+            app_power: 0.0,
             keyboard_tex: None,
             trophy_textures: None,
             trophy_shelf: slot_ui::Shelf::new(Vec::new()),
@@ -3877,7 +3894,11 @@ impl App {
                 (None, Some(row)) => (1 + hops(row), format!("{row:?}")),
                 (None, None) => (0, String::new()),
             },
-            Phase::Inserting { .. } | Phase::Ejecting { .. } | Phase::Doze { .. } => return None,
+            Phase::Inserting { .. }
+            | Phase::Ejecting { .. }
+            | Phase::AppInserting { .. }
+            | Phase::AppEjecting { .. }
+            | Phase::Doze { .. } => return None,
         };
         Some(Feel {
             depth,
@@ -5632,7 +5653,11 @@ impl App {
         let Some(cart) = self.shelf().carts.get(at).cloned() else {
             return;
         };
-        let (apps, done) = Apps::open(&root, &cart, &self.music);
+        let canvas = Canvas::of(Layout::Native, self.panel);
+        let size = (canvas.w as u32, canvas.h as u32);
+        let (apps, done) = Apps::open(&root, &cart, &self.music, size);
+        self.app_cart = cart.stem.clone();
+        self.app_power = 0.0;
         self.play_held = None;
         self.apps = Some(apps);
         self.phase = Phase::Apps;
@@ -5643,6 +5668,9 @@ impl App {
         if self.kiosk.active && action == Action::QuickMenu {
             self.apps = None;
             return self.open_kiosk_unlock();
+        }
+        if action == Action::Eject {
+            return self.apps_done(AppDone::Leave);
         }
         let volume = self.output_volume();
         let Some(apps) = &mut self.apps else {
@@ -5655,9 +5683,12 @@ impl App {
     fn apps_done(&mut self, done: AppDone) {
         match done {
             AppDone::Stay => {}
+            // The screen goes off with the app still in it, then the cart comes out.
             AppDone::Leave => {
-                self.apps = None;
-                self.phase = Phase::Shelf;
+                self.phase = Phase::AppEjecting {
+                    cart: self.app_cart.clone(),
+                    t: -EJECT_HOLD_S,
+                };
             }
             AppDone::Port(script) => {
                 eprintln!("slot: ports: starting {}", script.display());
@@ -6421,7 +6452,7 @@ impl App {
                 })),
                 _ => None,
             },
-            Phase::Apps => {
+            Phase::Apps | Phase::AppEjecting { .. } => {
                 let music = self.music.as_ref().map(Music::view);
                 self.apps.as_ref()?.page(music.as_ref())
             }
@@ -7401,6 +7432,7 @@ impl App {
         }
         let mut touched = false;
         let mut stepped = false;
+        let mut seated_app = false;
         let at = self.shelf_at;
         let spawn_at = self.spawn_at();
         let next = match &mut self.phase {
@@ -7435,6 +7467,22 @@ impl App {
                 }
                 (*t >= EJECT_S).then_some(Phase::Shelf)
             }
+            Phase::AppInserting { t, .. } => {
+                let was = *t;
+                *t += dt;
+                let at = SEATED_AT - Sfx::Insert.lead();
+                touched = was < at && *t >= at;
+                seated_app = *t >= INSERT_S;
+                None
+            }
+            Phase::AppEjecting { t, .. } => {
+                if self.app_power <= 0.0 {
+                    let was = *t;
+                    *t += dt;
+                    touched = was < 0.0 && *t >= 0.0;
+                }
+                (*t >= EJECT_S).then_some(Phase::Shelf)
+            }
             _ => None,
         };
         if stepped {
@@ -7442,7 +7490,7 @@ impl App {
         }
         if touched {
             let sfx = match self.phase {
-                Phase::Ejecting { .. } => Sfx::Eject,
+                Phase::Ejecting { .. } | Phase::AppEjecting { .. } => Sfx::Eject,
                 _ => Sfx::Insert,
             };
             self.sfx = Some(sfx);
@@ -7453,7 +7501,13 @@ impl App {
             }
         }
         self.tick_playtime(dt);
+        if seated_app {
+            self.open_app(self.shelf().index);
+        }
         if let Some(phase) = next {
+            if matches!(self.phase, Phase::AppEjecting { .. }) {
+                self.apps = None;
+            }
             self.phase = phase;
             self.launched_dark = spawn_at > 0.0;
             self.refused_from = None;
@@ -7481,6 +7535,17 @@ impl App {
             -dt / POWER_OFF_S
         };
         self.screen = (self.screen + step).clamp(0.0, 1.0);
+        let app_lit = self.apps.is_some()
+            && !matches!(
+                self.phase,
+                Phase::AppInserting { .. } | Phase::AppEjecting { .. }
+            );
+        let step = if app_lit {
+            dt / POWER_ON_S
+        } else {
+            -dt / POWER_OFF_S
+        };
+        self.app_power = (self.app_power + step).clamp(0.0, 1.0);
         let docked = matches!(
             self.phase,
             Phase::Shelf | Phase::Inserting { .. } | Phase::Ejecting { .. }
@@ -8961,6 +9026,8 @@ impl App {
                 }
             }
             Phase::Ejecting { t, .. } => 1.0 - (t / EJECT_S).clamp(0.0, 1.0),
+            Phase::AppInserting { t, .. } => (t / SEATED_AT).clamp(0.0, 1.0),
+            Phase::AppEjecting { t, .. } => 1.0 - (t / EJECT_S).clamp(0.0, 1.0),
             _ => 1.0,
         }
     }
@@ -9108,7 +9175,6 @@ impl App {
             | Phase::TailscaleLogin
             | Phase::SyncthingId
             | Phase::Upload { .. }
-            | Phase::Apps
             | Phase::Updates { .. }
             | Phase::CoreDownloads { .. }
             | Phase::GameArt { .. }
@@ -9241,6 +9307,20 @@ impl App {
                     }
                 }
                 return;
+            }
+            Phase::Apps => {
+                self.draw_app_screen(out);
+                return;
+            }
+            Phase::AppEjecting { .. } if self.app_power > 0.0 => {
+                self.draw_app_screen(out);
+                return;
+            }
+            Phase::AppInserting { cart, .. } | Phase::AppEjecting { cart, .. } => {
+                self.draw_background(out);
+                self.shelf()
+                    .draw_row(self.canvas(), Some(cart), 0.0, self.seat(), 1.0, out);
+                self.chrome(cart, 0.0, out);
             }
             Phase::Inserting { cart, resumed, .. } => {
                 if !resumed {
@@ -9389,6 +9469,45 @@ impl App {
             return 0.0;
         }
         self.refusal.map_or(0.0, |r| r.offset(now))
+    }
+
+    /// A built-in app's screen over the whole canvas: coming on over its seated cart as a
+    /// game's does, and going off again before the cart comes out.
+    fn draw_app_screen(&self, out: &mut Vec<Draw>) {
+        let canvas = self.canvas();
+        let power = self.app_power;
+        if power < 1.0 {
+            self.draw_background(out);
+            self.shelf()
+                .draw_row(canvas, Some(&self.app_cart), 0.0, 1.0, 1.0, out);
+            self.chrome(&self.app_cart, 0.0, out);
+        } else {
+            self.black(1.0, out);
+        }
+        let Some((tex, w, h)) = self.page_face.filter(|_| power > 0.0) else {
+            return;
+        };
+        let w = w as f32 * slot_gfx::screen_width(power);
+        let h = h as f32 * slot_gfx::screen_scale(power);
+        let (x, y) = (canvas.centred(w).round(), ((canvas.h - h) / 2.0).round());
+        out.push(Draw::Tex {
+            x,
+            y,
+            w,
+            h,
+            tex,
+            alpha: 1.0,
+        });
+        let flash = (slot_gfx::screen_brightness(power) - 1.0).min(1.0);
+        if flash > 0.0 {
+            out.push(Draw::Rect {
+                x,
+                y,
+                w,
+                h,
+                colour: [1.0, 1.0, 1.0, flash],
+            });
+        }
     }
 
     fn draw_list_page_screen(&self, out: &mut Vec<Draw>) {
@@ -9590,6 +9709,7 @@ impl App {
                 Phase::Inserting { resumed: true, .. }
                     | Phase::Playing { .. }
                     | Phase::Ejecting { .. }
+                    | Phase::AppEjecting { .. }
             ),
             behind: self.shelf().behind(stem),
             slot: self.slot_faces,
@@ -9954,8 +10074,13 @@ impl App {
         }) else {
             return;
         };
-        if matches!(platform, Platform::Ports | Platform::Apps) {
+        if platform == Platform::Ports {
             return self.open_app(at);
+        }
+        if platform == Platform::Apps {
+            self.play_held = None;
+            self.phase = Phase::AppInserting { cart, t: 0.0 };
+            return;
         }
         let native = self
             .root

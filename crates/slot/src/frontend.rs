@@ -1727,6 +1727,10 @@ fn sync_page(app: &mut App, compositor: &mut Compositor, state: &mut PageSync) {
             crate::app::PageModel::Text(text) => text.face(),
             crate::app::PageModel::Picture(picture) => picture.face(),
             crate::app::PageModel::App(app) => app.face(),
+            crate::app::PageModel::Screen(page) => {
+                let canvas = app.canvas();
+                page.screen(canvas.w as u32, canvas.h as u32)
+            }
             crate::app::PageModel::Video(video) => {
                 let (w, h) = (crate::apps::video::W, crate::apps::video::H);
                 // Nothing to show until the first picture is in.
@@ -1735,7 +1739,7 @@ fn sync_page(app: &mut App, compositor: &mut Compositor, state: &mut PageSync) {
                         Some(osd) => upload(
                             compositor,
                             &mut state.tex,
-                            slot_ui::video_osd(&video.frame.rgba, osd),
+                            slot_ui::video_osd(&video.frame.rgba, w, h, osd),
                         ),
                         None => upload_rgba(compositor, &mut state.tex, w, h, &video.frame.rgba),
                     };

@@ -1,9 +1,10 @@
 mod app_pages;
 pub use app_pages::{
-    video_osd, wrap_reader, AppPage, Cover, Dialog, FileIcon, FileRow, FilesPage, GalleryPage,
-    Glyph, LibraryPage, Menu, MusicPage, PlaytimePage, PlaytimeRow, ReaderPage, Tile, VideoOsd,
-    ViewerPage, BOOKS_ACCENT, FILES_ACCENT, GALLERY_ACCENT, MANUALS_ACCENT, MUSIC_ACCENT,
-    PLAYTIME_ACCENT, READER_LINES, READER_PAGE_H, READER_PAGE_W, READER_PX, READER_TEXT_W,
+    files_grid, files_rows, gallery_grid, library_grid, reader_lines, reader_page, video_osd,
+    wrap_reader, AppPage, Cover, Dialog, FileIcon, FileRow, FilesPage, GalleryPage, Glyph,
+    LibraryPage, Menu, MenuRow, MusicPage, MusicTrack, PlaytimePage, PlaytimeRow, ReaderPage, Tile,
+    VideoOsd, ViewerPage, BOOKS_ACCENT, FILES_ACCENT, GALLERY_ACCENT, MANUALS_ACCENT, MUSIC_ACCENT,
+    PLAYTIME_ACCENT, READER_PX, READER_TEXT_W,
 };
 mod art;
 pub use art::{contain, cover, decode_bytes as decode_picture, is_cutout};

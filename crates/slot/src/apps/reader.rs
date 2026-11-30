@@ -24,6 +24,9 @@ pub struct Reader {
     pub page: usize,
     /// For a PDF: the page as drawn, or why it was not.
     pub drawn: Result<PathBuf, String>,
+    /// The lines of text a page holds, and the room a PDF's page is drawn to fill.
+    per_page: usize,
+    page_size: (u32, u32),
 }
 
 /// MuPDF's tool: the one System ships, else one on the PATH.
@@ -36,7 +39,8 @@ pub fn mutool(root: &Path) -> PathBuf {
 }
 
 impl Reader {
-    pub fn open(root: &Path, path: &Path) -> Result<Reader, String> {
+    /// Opens the book at `path` to be read on a screen `size`.
+    pub fn open(root: &Path, path: &Path, (w, h): (u32, u32)) -> Result<Reader, String> {
         let stem = path
             .file_stem()
             .and_then(|s| s.to_str())
@@ -71,6 +75,8 @@ impl Reader {
             pages,
             page: 0,
             drawn: Err(String::new()),
+            per_page: slot_ui::reader_lines(h),
+            page_size: slot_ui::reader_page(w, h),
         };
         reader.page = place(root, path).min(reader.count().saturating_sub(1));
         reader.draw(root);
@@ -79,7 +85,7 @@ impl Reader {
 
     pub fn count(&self) -> usize {
         match &self.pages {
-            Pages::Text(lines) => lines.len().div_ceil(slot_ui::READER_LINES).max(1),
+            Pages::Text(lines) => lines.len().div_ceil(self.per_page).max(1),
             Pages::Pdf { count } => *count,
         }
     }
@@ -89,8 +95,8 @@ impl Reader {
         match &self.pages {
             Pages::Text(lines) => lines
                 .iter()
-                .skip(self.page * slot_ui::READER_LINES)
-                .take(slot_ui::READER_LINES)
+                .skip(self.page * self.per_page)
+                .take(self.per_page)
                 .cloned()
                 .collect(),
             Pages::Pdf { .. } => Vec::new(),
@@ -117,9 +123,9 @@ impl Reader {
         let drawn = Command::new(mutool(root))
             .args(["draw", "-q", "-F", "png"])
             .arg("-w")
-            .arg(slot_ui::READER_PAGE_W.to_string())
+            .arg(self.page_size.0.to_string())
             .arg("-h")
-            .arg(slot_ui::READER_PAGE_H.to_string())
+            .arg(self.page_size.1.to_string())
             .arg("-o")
             .arg(&out)
             .arg(&self.path)

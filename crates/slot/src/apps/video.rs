@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// The picture's size: a list page's, the video fitted inside it.
-pub const W: u32 = slot_ui::LIST_W;
-pub const H: u32 = slot_ui::LIST_H;
+pub const W: u32 = slot_gfx::OUT_W;
+pub const H: u32 = slot_gfx::OUT_H;
 const FPS: u32 = 30;
 /// Sound decoded ahead, in samples: a fifth of a second.
 const AHEAD: usize = crate::audio::OUTPUT_HZ as usize * 2 / 5;

@@ -270,6 +270,17 @@ pub fn name(path: &Path) -> String {
         .to_string()
 }
 
+/// The album a track is from, as the folder it is in names it; none for one loose in `Music`.
+pub fn album(root: &Path, path: &Path) -> String {
+    match path.parent() {
+        Some(dir) if dir != root.join(DIR) => dir
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        _ => String::new(),
+    }
+}
+
 fn clear_track(v: &mut MusicView) {
     v.at = None;
     v.secs = 0;

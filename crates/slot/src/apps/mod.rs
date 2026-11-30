@@ -2,6 +2,7 @@
 //! from the shelf; a page opens over the last, and B goes up a folder or back to the one before,
 //! then to the shelf.
 
+pub mod covers;
 pub mod epub;
 pub mod files;
 pub mod manage;
@@ -15,12 +16,13 @@ use std::path::{Path, PathBuf};
 use slot_input::{Action, Btn};
 use slot_store::{Cart, Platform};
 use slot_ui::{
-    AppPage, ButtonLegend, Dialog, FileRow, FilesPage, GalleryPage, Glyph, Legend, LibraryPage,
-    Menu, MusicPage, ReaderPage, TextPage, Tile, VideoOsd, ViewerPage, BOOKS_ACCENT,
+    AppPage, ButtonLegend, Dialog, FileRow, FilesPage, GalleryPage, Legend, LibraryPage, Menu,
+    MenuRow, MusicPage, MusicTrack, ReaderPage, Tile, VideoOsd, ViewerPage, BOOKS_ACCENT,
     MANUALS_ACCENT,
 };
 
 use crate::app::PageModel;
+use covers::{Covers, Look};
 use files::{Browser, Entry, Kind};
 use music::{Music, MusicView};
 use reader::{Pages, Reader};
@@ -31,11 +33,8 @@ const MANUALS: &[Kind] = &[Kind::Pdf, Kind::Text, Kind::Epub, Kind::Picture];
 const GALLERY: &[Kind] = &[Kind::Picture, Kind::Video];
 /// How far L1, R1, Left and Right skip through a video, in seconds.
 const VIDEO_SKIP: f64 = 10.0;
-const FILES_PAGE: usize = 7;
-const GALLERY_COLS: usize = 4;
-const GALLERY_PAGE: usize = 12;
-const LIBRARY_COLS: usize = 6;
-const LIBRARY_PAGE: usize = 12;
+/// Whether Files lays out its folders as a grid of icons, "grid", or a list.
+const FILES_VIEW: &str = "Config/files-view";
 
 /// How a browser screen lays out its folder.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -123,7 +122,6 @@ enum PendingType {
 
 #[derive(Copy, Clone, PartialEq, Eq)]
 enum FileAction {
-    Open,
     Copy,
     Cut,
     Paste,
@@ -133,8 +131,7 @@ enum FileAction {
 }
 
 impl FileAction {
-    const ALL: [FileAction; 7] = [
-        FileAction::Open,
+    const ALL: [FileAction; 6] = [
         FileAction::Copy,
         FileAction::Cut,
         FileAction::Paste,
@@ -143,21 +140,8 @@ impl FileAction {
         FileAction::NewFolder,
     ];
 
-    fn glyph(self) -> Glyph {
-        match self {
-            FileAction::Open => Glyph::FolderOpen,
-            FileAction::Copy => Glyph::Copy,
-            FileAction::Cut => Glyph::Cut,
-            FileAction::Paste => Glyph::Paste,
-            FileAction::Rename => Glyph::Rename,
-            FileAction::Delete => Glyph::Delete,
-            FileAction::NewFolder => Glyph::NewFolder,
-        }
-    }
-
     fn label(self) -> &'static str {
         match self {
-            FileAction::Open => "Open",
             FileAction::Copy => "Copy",
             FileAction::Cut => "Cut",
             FileAction::Paste => "Paste here",
@@ -170,12 +154,17 @@ impl FileAction {
 
 pub struct Apps {
     root: PathBuf,
+    /// The screen the apps fill, which their lists and grids are paged to.
+    size: (u32, u32),
     stack: Vec<Screen>,
     clipboard: Option<Clipboard>,
     overlay: Option<Overlay>,
     typing: Option<PendingType>,
     /// What went wrong last, said in the footer.
     note: Option<String>,
+    /// Files shows its folders as a grid of icons rather than a list.
+    files_grid: bool,
+    covers: Covers,
 }
 
 /// Whether `stem` names one of the built-in apps rather than a port.
@@ -213,15 +202,20 @@ pub fn carts(root: &Path) -> Vec<Cart> {
 }
 
 impl Apps {
-    /// Opens the app `cart` is, straight from the shelf. A port has slot quit for it.
-    pub fn open(root: &Path, cart: &Cart, music: &Option<Music>) -> (Apps, Done) {
+    /// Opens the app `cart` is, straight from the shelf, to fill a screen `size`. A port has
+    /// slot quit for it.
+    pub fn open(root: &Path, cart: &Cart, music: &Option<Music>, size: (u32, u32)) -> (Apps, Done) {
         let mut apps = Apps {
             root: root.to_path_buf(),
+            size,
             stack: Vec::new(),
             clipboard: None,
             overlay: None,
             typing: None,
             note: None,
+            files_grid: std::fs::read_to_string(root.join(FILES_VIEW))
+                .is_ok_and(|v| v.trim() == "grid"),
+            covers: Covers::new(root),
         };
         if !cart.rom.as_os_str().is_empty() {
             let done = apps.port(&cart.rom);
@@ -351,15 +345,16 @@ impl Apps {
         }
     }
 
-    fn file_action_enabled(&self, browser: &Browser, action: FileAction) -> bool {
+    /// What can be done here, as the menu lists it.
+    fn file_actions(&self, browser: &Browser) -> Vec<FileAction> {
         let selected = browser.selected();
         let protected = selected.is_some_and(|e| manage::kept(&self.root, &e.path));
-        file_action_can(
-            selected.is_some(),
-            protected,
-            self.clipboard.is_some(),
-            action,
-        )
+        FileAction::ALL
+            .into_iter()
+            .filter(|&a| {
+                file_action_can(selected.is_some(), protected, self.clipboard.is_some(), a)
+            })
+            .collect()
     }
 
     fn open_entry(
@@ -393,13 +388,15 @@ impl Apps {
                     chrome: true,
                 }
             }
-            Kind::Text | Kind::Epub | Kind::Pdf => match Reader::open(&root, &entry.path) {
-                Ok(reader) => Screen::Reader { reader, accent },
-                Err(e) => {
-                    self.note = Some(e);
-                    return Done::Stay;
+            Kind::Text | Kind::Epub | Kind::Pdf => {
+                match Reader::open(&root, &entry.path, self.size) {
+                    Ok(reader) => Screen::Reader { reader, accent },
+                    Err(e) => {
+                        self.note = Some(e);
+                        return Done::Stay;
+                    }
                 }
-            },
+            }
             Kind::Audio => {
                 let Some(Screen::Browser { browser, .. }) = self.stack.last() else {
                     return Done::Stay;
@@ -420,7 +417,7 @@ impl Apps {
         Done::Stay
     }
 
-    fn overlay_input(&mut self, btn: Btn, music: &mut Option<Music>, volume: u8) -> Done {
+    fn overlay_input(&mut self, btn: Btn) -> Done {
         match self.overlay.take() {
             Some(Overlay::Copying(copy)) => {
                 if btn == Btn::B {
@@ -450,7 +447,11 @@ impl Apps {
                 }
             },
             Some(Overlay::Menu { mut cursor }) => {
-                let n = FileAction::ALL.len();
+                let actions = match self.stack.last() {
+                    Some(Screen::Browser { browser, .. }) => self.file_actions(browser),
+                    _ => Vec::new(),
+                };
+                let n = actions.len().max(1);
                 match btn {
                     Btn::B | Btn::X => Done::Stay,
                     Btn::Up => {
@@ -464,21 +465,14 @@ impl Apps {
                         Done::Stay
                     }
                     Btn::A => {
-                        let action = FileAction::ALL[cursor];
-                        let Some(Screen::Browser { browser, style }) = self.stack.last() else {
+                        let Some(&action) = actions.get(cursor) else {
                             return Done::Stay;
                         };
-                        let (style, dir, selected) =
-                            (*style, browser.dir.clone(), browser.selected().cloned());
-                        if !self.file_action_enabled(browser, action) {
-                            self.overlay = Some(Overlay::Menu { cursor });
+                        let Some(Screen::Browser { browser, .. }) = self.stack.last() else {
                             return Done::Stay;
-                        }
+                        };
+                        let (dir, selected) = (browser.dir.clone(), browser.selected().cloned());
                         match action {
-                            FileAction::Open => match selected {
-                                Some(entry) => self.open_entry(entry, style, music, volume),
-                                None => Done::Stay,
-                            },
                             FileAction::Copy => {
                                 if let Some(entry) = selected {
                                     self.clipboard = Some(Clipboard {
@@ -566,7 +560,7 @@ impl Apps {
             };
         };
         if self.overlay.is_some() {
-            return self.overlay_input(btn, music, volume);
+            return self.overlay_input(btn);
         }
         if btn == Btn::B {
             self.note = None;
@@ -593,47 +587,49 @@ impl Apps {
                 let n = browser.entries.len();
                 match btn {
                     Btn::X if style == Style::Files => {
-                        let has_sel = browser.selected().is_some();
-                        let protected = browser
-                            .selected()
-                            .is_some_and(|e| manage::kept(&root, &e.path));
-                        let has_clip = self.clipboard.is_some();
-                        let first = FileAction::ALL
-                            .iter()
-                            .position(|&a| file_action_can(has_sel, protected, has_clip, a))
-                            .unwrap_or(FileAction::ALL.len() - 1);
-                        self.overlay = Some(Overlay::Menu { cursor: first });
+                        self.overlay = Some(Overlay::Menu { cursor: 0 });
                     }
-                    Btn::Y => {
-                        if browser.up() {
-                            self.note = None;
-                        }
+                    Btn::Y if style == Style::Files => {
+                        self.files_grid = !self.files_grid;
+                        let view = if self.files_grid { "grid" } else { "list" };
+                        let _ = std::fs::create_dir_all(root.join("Config"));
+                        let _ = slot_store::atomic_write(&root.join(FILES_VIEW), view.as_bytes());
                     }
                     Btn::A => {
                         if let Some(entry) = browser.selected().cloned() {
                             return self.open_entry(entry, style, music, volume);
                         }
                     }
-                    _ if n > 0 => match style {
-                        Style::Files => match btn {
-                            Btn::Up => browser.cursor = (browser.cursor + n - 1) % n,
-                            Btn::Down => browser.cursor = (browser.cursor + 1) % n,
-                            Btn::Left | Btn::L1 => {
-                                browser.cursor = browser.cursor.saturating_sub(FILES_PAGE)
+                    _ if n > 0 => {
+                        let (w, h) = self.size;
+                        match style {
+                            Style::Files if self.files_grid => {
+                                let (cols, rows) = slot_ui::files_grid(w, h);
+                                grid_move(&mut browser.cursor, n, cols, cols * rows, btn);
                             }
-                            Btn::Right | Btn::R1 => {
-                                browser.cursor = (browser.cursor + FILES_PAGE).min(n - 1)
+                            Style::Files => {
+                                let page = slot_ui::files_rows(h);
+                                match btn {
+                                    Btn::Up => browser.cursor = (browser.cursor + n - 1) % n,
+                                    Btn::Down => browser.cursor = (browser.cursor + 1) % n,
+                                    Btn::Left | Btn::L1 => {
+                                        browser.cursor = browser.cursor.saturating_sub(page)
+                                    }
+                                    Btn::Right | Btn::R1 => {
+                                        browser.cursor = (browser.cursor + page).min(n - 1)
+                                    }
+                                    _ => {}
+                                }
                             }
-                            _ => {}
-                        },
-                        Style::Gallery | Style::Library { .. } => {
-                            let (cols, page) = match style {
-                                Style::Gallery => (GALLERY_COLS, GALLERY_PAGE),
-                                _ => (LIBRARY_COLS, LIBRARY_PAGE),
-                            };
-                            grid_move(&mut browser.cursor, n, cols, page, btn);
+                            Style::Gallery | Style::Library { .. } => {
+                                let (cols, rows) = match style {
+                                    Style::Gallery => slot_ui::gallery_grid(w, h),
+                                    _ => slot_ui::library_grid(w, h),
+                                };
+                                grid_move(&mut browser.cursor, n, cols, cols * rows, btn);
+                            }
                         }
-                    },
+                    }
                     _ => {}
                 }
             }
@@ -664,9 +660,13 @@ impl Apps {
                     Btn::Up => *cursor = (*cursor + n - 1) % n,
                     Btn::Down => *cursor = (*cursor + 1) % n,
                     Btn::A if !music_rows.is_empty() => {
-                        music
-                            .get_or_insert_with(Music::spawn)
-                            .play(music_rows.clone(), *cursor);
+                        let now = view.playing().map(Path::to_path_buf);
+                        match (music.as_mut(), music_rows.get(*cursor) == now.as_ref()) {
+                            (Some(m), true) => m.toggle(),
+                            _ => music
+                                .get_or_insert_with(Music::spawn)
+                                .play(music_rows.clone(), *cursor),
+                        }
                     }
                     Btn::X => {
                         if let Some(m) = music {
@@ -723,30 +723,34 @@ impl Apps {
     pub fn page(&self, music: Option<&MusicView>) -> Option<PageModel> {
         let note = self.note.clone().unwrap_or_default();
         let back = Legend::new(ButtonLegend::B, "Back");
-        Some(match self.stack.last()? {
+        // The folder a picture, book or video was opened from, which B goes back to.
+        let under = match self.stack.iter().rev().nth(1) {
+            Some(Screen::Browser { browser, .. }) => heading(browser).0,
+            _ => String::new(),
+        };
+        Some(PageModel::Screen(match self.stack.last()? {
             Screen::Browser { browser, style } => match *style {
-                Style::Files => PageModel::App(AppPage::Files(self.files_page(browser, note))),
-                Style::Gallery => {
-                    PageModel::App(AppPage::Gallery(self.gallery_page(browser, note)))
-                }
+                Style::Files => AppPage::Files(self.files_page(browser, note)),
+                Style::Gallery => AppPage::Gallery(self.gallery_page(browser, note)),
                 Style::Library { accent } => {
-                    PageModel::App(AppPage::Library(self.library_page(browser, accent, note)))
+                    AppPage::Library(self.library_page(browser, accent, note))
                 }
             },
             Screen::Picture { files, at, chrome } => {
                 let path = files.get(*at).cloned().unwrap_or_default();
-                PageModel::App(AppPage::Viewer(ViewerPage {
+                AppPage::Viewer(ViewerPage {
                     name: music::name(&path),
                     path,
-                    place: format!("{} / {}", at + 1, files.len()),
+                    back: under,
+                    place: format!("{} of {}", at + 1, files.len()),
                     chrome: *chrome,
+                    error: None,
                     legends: vec![
-                        back,
                         Legend::new(ButtonLegend::Left, "Previous"),
                         Legend::new(ButtonLegend::Right, "Next"),
                         Legend::new(ButtonLegend::A, "Hide"),
                     ],
-                }))
+                })
             }
             Screen::Reader { reader, accent } => {
                 let (lines, picture, error) = match (&reader.pages, &reader.drawn) {
@@ -754,7 +758,7 @@ impl Apps {
                     (Pages::Pdf { .. }, Err(e)) => (Vec::new(), None, Some(e.clone())),
                     (Pages::Text(_), _) => (reader.lines(), None, None),
                 };
-                PageModel::App(AppPage::Reader(ReaderPage {
+                AppPage::Reader(ReaderPage {
                     title: reader.title.clone(),
                     accent: *accent,
                     page: reader.page,
@@ -763,11 +767,11 @@ impl Apps {
                     picture,
                     error,
                     legends: vec![
-                        back,
+                        Legend::new(ButtonLegend::B, "Close"),
                         Legend::new(ButtonLegend::Right, "Turn"),
                         Legend::new(ButtonLegend::R1, "10 Pages"),
                     ],
-                }))
+                })
             }
             Screen::Music { cursor } => {
                 let view = music.cloned().unwrap_or_default();
@@ -781,18 +785,17 @@ impl Apps {
                     true => "All music",
                     false => "Up next",
                 };
-                let status = match (&view.error, &playing, tracks.is_empty()) {
-                    (Some(e), _, _) => e.clone(),
-                    (None, _, true) => format!("Put music in {}", music::DIR),
-                    (None, Some(t), _) => format!("Playing {}, on after B", music::name(t)),
-                    (None, None, false) => String::new(),
+                let status = match (&view.error, tracks.is_empty()) {
+                    (Some(e), _) => e.clone(),
+                    (None, true) => format!("Put music in {}", music::DIR),
+                    (None, false) => String::new(),
                 };
                 let title = if view.title.is_empty() {
                     playing.as_deref().map(music::name).unwrap_or_default()
                 } else {
                     view.title.clone()
                 };
-                PageModel::App(AppPage::Music(MusicPage {
+                AppPage::Music(MusicPage {
                     title,
                     artist: view.artist,
                     cover: view.cover,
@@ -801,12 +804,19 @@ impl Apps {
                     loaded,
                     paused: view.paused,
                     heading: heading.into(),
-                    tracks: tracks.iter().map(|t| music::name(t)).collect(),
+                    tracks: tracks
+                        .iter()
+                        .map(|t| MusicTrack {
+                            name: music::name(t),
+                            album: music::album(&self.root, t),
+                        })
+                        .collect(),
                     now,
                     cursor: (*cursor).min(tracks.len().saturating_sub(1)),
                     status,
                     legends: vec![
-                        back,
+                        Legend::new(ButtonLegend::L1, "Previous"),
+                        Legend::new(ButtonLegend::R1, "Next"),
                         Legend::new(ButtonLegend::A, "Play"),
                         Legend::new(
                             ButtonLegend::X,
@@ -814,14 +824,17 @@ impl Apps {
                         ),
                         Legend::new(ButtonLegend::Y, "Stop"),
                     ],
-                }))
+                })
             }
             Screen::Video(v) => match &v.error {
-                Some(e) => PageModel::Text(TextPage {
-                    title: v.title.clone(),
-                    status: String::new(),
-                    lines: vec![e.clone()],
-                    legends: vec![back],
+                Some(e) => AppPage::Viewer(ViewerPage {
+                    name: v.title.clone(),
+                    path: v.path.clone(),
+                    back: under,
+                    place: String::new(),
+                    chrome: true,
+                    error: Some(e.clone()),
+                    legends: Vec::new(),
                 }),
                 None => {
                     let osd = v.osd_shown().then(|| VideoOsd {
@@ -835,14 +848,14 @@ impl Apps {
                             Legend::new(ButtonLegend::Right, "10s"),
                         ],
                     });
-                    PageModel::Video(VideoModel {
+                    return Some(PageModel::Video(VideoModel {
                         path: v.path.clone(),
                         frame: v.frame(),
                         osd,
-                    })
+                    }));
                 }
             },
-        })
+        }))
     }
 
     fn files_page(&self, browser: &Browser, note: String) -> FilesPage {
@@ -860,6 +873,7 @@ impl Apps {
                 size: e.size_text(),
                 date: e.date_text(),
                 faded: cut_path == Some(e.path.as_path()),
+                picture: (e.kind == Kind::Picture).then(|| e.path.clone()),
             })
             .collect();
         let meta = count_label(rows.len());
@@ -873,25 +887,18 @@ impl Apps {
                 .map(|n| format!("{} free", files::bytes_text(n)))
                 .unwrap_or_default()
         };
-        let back_label = if browser.dir == browser.top {
-            "Back"
-        } else {
-            "Up"
-        };
         let menu = match &self.overlay {
             Some(Overlay::Menu { cursor }) => {
                 let title = browser
                     .selected()
                     .map(|e| e.name.clone())
                     .unwrap_or_else(|| "Folder".into());
-                let rows = FileAction::ALL
+                let rows = self
+                    .file_actions(browser)
                     .into_iter()
-                    .map(|a| {
-                        (
-                            a.glyph(),
-                            a.label().to_string(),
-                            self.file_action_enabled(browser, a),
-                        )
+                    .map(|a| MenuRow {
+                        label: a.label().to_string(),
+                        danger: a == FileAction::Delete,
                     })
                     .collect();
                 Some(Menu {
@@ -932,16 +939,19 @@ impl Apps {
             _ => None,
         };
         FilesPage {
-            title: browser.title.clone(),
-            crumbs: browser.crumbs("Card"),
+            crumbs: browser.crumbs(&browser.title),
+            grid: self.files_grid,
             cursor: browser.cursor.min(rows.len().saturating_sub(1)),
             rows,
             status,
             meta,
             legends: vec![
-                Legend::new(ButtonLegend::B, back_label),
                 Legend::new(ButtonLegend::A, "Open"),
                 Legend::new(ButtonLegend::X, "Actions"),
+                Legend::new(
+                    ButtonLegend::Y,
+                    if self.files_grid { "List" } else { "Grid" },
+                ),
             ],
             menu,
             dialog,
@@ -964,30 +974,26 @@ impl Apps {
                     picture,
                     detail: String::new(),
                     read: None,
+                    lines: Vec::new(),
                 }
             })
             .collect();
         let meta = count_label(tiles.len());
-        let status = if !note.is_empty() {
-            note
-        } else {
-            browser.place()
+        let cursor = browser.cursor.min(tiles.len().saturating_sub(1));
+        let status = match (note.is_empty(), tiles.len()) {
+            (false, _) => note,
+            (true, 0) => String::new(),
+            (true, n) => format!("{} of {n}", cursor + 1),
         };
-        let back_label = if browser.dir == browser.top {
-            "Back"
-        } else {
-            "Up"
-        };
+        let (title, back) = heading(browser);
         GalleryPage {
-            title: browser.title.clone(),
+            title,
+            back,
             meta,
-            cursor: browser.cursor.min(tiles.len().saturating_sub(1)),
+            cursor,
             tiles,
             status,
-            legends: vec![
-                Legend::new(ButtonLegend::B, back_label),
-                Legend::new(ButtonLegend::A, "Open"),
-            ],
+            legends: vec![Legend::new(ButtonLegend::A, "Open")],
         }
     }
 
@@ -998,9 +1004,14 @@ impl Apps {
             .iter()
             .map(|e| {
                 let read = progress.get(&e.path).copied();
-                let (name, detail, picture) = match e.kind {
-                    Kind::Folder => (e.name.clone(), e.size_text(), None),
-                    Kind::Picture => (music::name(&e.path), "IMG".into(), Some(e.path.clone())),
+                let (name, detail, picture, lines) = match e.kind {
+                    Kind::Folder => (e.name.clone(), e.size_text(), None, Vec::new()),
+                    Kind::Picture => (
+                        music::name(&e.path),
+                        "IMG".into(),
+                        Some(e.path.clone()),
+                        Vec::new(),
+                    ),
                     _ => {
                         let fmt = match e.kind {
                             Kind::Pdf => "PDF",
@@ -1012,7 +1023,12 @@ impl Apps {
                             Some(p) => format!("{fmt} · {p}%"),
                             None => fmt.into(),
                         };
-                        (music::name(&e.path), detail, None)
+                        let (picture, lines) = match self.covers.get(&e.path) {
+                            Some(Look::Picture(p)) => (Some(p), Vec::new()),
+                            Some(Look::Lines(l)) => (None, l),
+                            _ => (None, Vec::new()),
+                        };
+                        (music::name(&e.path), detail, picture, lines)
                     }
                 };
                 Tile {
@@ -1021,38 +1037,35 @@ impl Apps {
                     picture,
                     detail,
                     read,
+                    lines,
                 }
             })
             .collect();
         let meta = count_label(tiles.len());
-        let status = if !note.is_empty() {
-            note
-        } else {
-            browser.place()
-        };
-        let back_label = if browser.dir == browser.top {
-            "Back"
-        } else {
-            "Up"
-        };
+        let (title, back) = heading(browser);
         LibraryPage {
-            title: browser.title.clone(),
+            title,
+            back,
             accent,
             meta,
             cursor: browser.cursor.min(tiles.len().saturating_sub(1)),
             tiles,
-            status,
-            legends: vec![
-                Legend::new(ButtonLegend::B, back_label),
-                Legend::new(ButtonLegend::A, "Read"),
-            ],
+            status: note,
+            legends: vec![Legend::new(ButtonLegend::A, "Read")],
         }
     }
 }
 
+/// The folder `browser` is in, named as its bar names it, and the one B goes back to: none at
+/// the top, where B ejects the app.
+fn heading(browser: &Browser) -> (String, Option<String>) {
+    let mut crumbs = browser.crumbs(&browser.title);
+    let title = crumbs.pop().unwrap_or_default();
+    (title, crumbs.pop())
+}
+
 fn file_action_can(has_sel: bool, protected: bool, has_clip: bool, action: FileAction) -> bool {
     match action {
-        FileAction::Open => has_sel,
         FileAction::Copy | FileAction::Cut | FileAction::Rename | FileAction::Delete => {
             has_sel && !protected
         }

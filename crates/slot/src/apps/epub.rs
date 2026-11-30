@@ -212,16 +212,45 @@ fn join(base: &str, href: &str) -> String {
     parts.join("/")
 }
 
-/// The book's title, if it gives one, and its text.
-pub fn read(path: &Path) -> Option<(Option<String>, String)> {
-    let bytes = std::fs::read(path).ok()?;
-    let files = unzip(&bytes)?;
+/// Where the book's package file is in the zip, and what it says.
+fn package(files: &[(String, Vec<u8>)]) -> Option<(String, String)> {
     let file = |name: &str| files.iter().find(|(n, _)| n == name).map(|(_, d)| d);
     let container = String::from_utf8_lossy(file("META-INF/container.xml")?).into_owned();
     let opf_path = tags(&container, "rootfile")
         .into_iter()
         .find_map(|t| attr(t, "full-path"))?;
     let opf = String::from_utf8_lossy(file(&opf_path)?).into_owned();
+    Some((opf_path, opf))
+}
+
+/// The book's cover picture, as the package names it: the item marked `cover-image`, else the
+/// one its `cover` meta points to.
+pub fn cover(path: &Path) -> Option<Vec<u8>> {
+    let bytes = std::fs::read(path).ok()?;
+    let files = unzip(&bytes)?;
+    let (opf_path, opf) = package(&files)?;
+    let items = tags(&opf, "item");
+    let marked = items
+        .iter()
+        .find(|t| attr(t, "properties").is_some_and(|p| p.split(' ').any(|p| p == "cover-image")));
+    let named = || {
+        let id = tags(&opf, "meta")
+            .into_iter()
+            .find(|t| attr(t, "name").as_deref() == Some("cover"))
+            .and_then(|t| attr(t, "content"))?;
+        items.iter().find(|t| attr(t, "id").as_deref() == Some(&id))
+    };
+    let href = attr(marked.or_else(named)?, "href")?;
+    let name = join(&opf_path, &href);
+    files.into_iter().find(|(n, _)| *n == name).map(|(_, d)| d)
+}
+
+/// The book's title, if it gives one, and its text.
+pub fn read(path: &Path) -> Option<(Option<String>, String)> {
+    let bytes = std::fs::read(path).ok()?;
+    let files = unzip(&bytes)?;
+    let file = |name: &str| files.iter().find(|(n, _)| n == name).map(|(_, d)| d);
+    let (opf_path, opf) = package(&files)?;
     let title = opf
         .find("<dc:title")
         .and_then(|at| {

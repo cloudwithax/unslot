@@ -20,6 +20,7 @@ fn until(a: &mut App, done: impl Fn(&App) -> bool) {
     while !done(a) && Instant::now() < deadline {
         now += 16;
         a.tick_ms(now);
+        a.update(1.0 / 60.0);
         std::thread::sleep(Duration::from_millis(5));
     }
     assert!(done(a), "it never settled: {:?}", a.phase());
@@ -27,56 +28,57 @@ fn until(a: &mut App, done: impl Fn(&App) -> bool) {
 
 fn files_page(a: &App) -> FilesPage {
     match a.page_model() {
-        Some(PageModel::App(AppPage::Files(page))) => page,
+        Some(PageModel::Screen(AppPage::Files(page))) => page,
         other => panic!("no files page is open: {other:?}"),
     }
 }
 
 fn gallery_page(a: &App) -> GalleryPage {
     match a.page_model() {
-        Some(PageModel::App(AppPage::Gallery(page))) => page,
+        Some(PageModel::Screen(AppPage::Gallery(page))) => page,
         other => panic!("no gallery page is open: {other:?}"),
     }
 }
 
 fn viewer_page(a: &App) -> ViewerPage {
     match a.page_model() {
-        Some(PageModel::App(AppPage::Viewer(page))) => page,
+        Some(PageModel::Screen(AppPage::Viewer(page))) => page,
         other => panic!("no viewer page is open: {other:?}"),
     }
 }
 
 fn library_page(a: &App) -> LibraryPage {
     match a.page_model() {
-        Some(PageModel::App(AppPage::Library(page))) => page,
+        Some(PageModel::Screen(AppPage::Library(page))) => page,
         other => panic!("no library page is open: {other:?}"),
     }
 }
 
 fn reader_page(a: &App) -> ReaderPage {
     match a.page_model() {
-        Some(PageModel::App(AppPage::Reader(page))) => page,
+        Some(PageModel::Screen(AppPage::Reader(page))) => page,
         other => panic!("no reader page is open: {other:?}"),
     }
 }
 
 fn music_page(a: &App) -> MusicPage {
     match a.page_model() {
-        Some(PageModel::App(AppPage::Music(page))) => page,
+        Some(PageModel::Screen(AppPage::Music(page))) => page,
         other => panic!("no music page is open: {other:?}"),
-    }
-}
-
-fn text_page(a: &App) -> slot_ui::TextPage {
-    match a.page_model() {
-        Some(PageModel::Text(t)) => t,
-        other => panic!("no text is open: {other:?}"),
     }
 }
 
 /// Takes the app called `name` off the Apps shelf.
 fn open_app(root: &Path, name: &str) -> App {
-    open_from(root, "Apps", name)
+    let mut a = open_from(root, "Apps", name);
+    until(&mut a, |a| matches!(a.phase(), Phase::Apps));
+    a
+}
+
+/// Presses B to put the app away and waits for its cart to come back out.
+fn leave(a: &mut App) {
+    press(a, Btn::B);
+    until(a, |a| matches!(a.phase(), Phase::Shelf));
 }
 
 /// Takes the cart called `name` off the shelf called `shelf`.
@@ -138,7 +140,7 @@ fn open_book(a: &mut App, name: &str) {
 fn pick_menu(a: &mut App, label: &str) {
     for _ in 0..15 {
         let menu = files_page(a).menu.expect("menu is not open");
-        if menu.rows[menu.cursor].1 == label {
+        if menu.rows[menu.cursor].label == label {
             press(a, Btn::A);
             return;
         }
@@ -151,9 +153,8 @@ fn pick_menu(a: &mut App, label: &str) {
 fn the_apps_shelf_holds_the_apps_and_b_goes_back_to_it() {
     let d = tmp_root_with_carts(&["Emerald", "Fusion"]);
     let mut a = open_app(d.path(), "Files");
-    assert_eq!(files_page(&a).title, "Files");
-    press(&mut a, Btn::B);
-    assert!(matches!(a.phase(), Phase::Shelf), "{:?}", a.phase());
+    assert_eq!(files_page(&a).crumbs, ["Files"]);
+    leave(&mut a);
     assert_eq!(a.shelf_platform_name(), Some("Apps"));
     let mut stems = Vec::new();
     for _ in 0..5 {
@@ -265,7 +266,7 @@ fn files_walks_the_card_and_a_picture_steps_through_its_folder() {
     );
     open_gallery(&mut a, "b.png");
     assert_eq!(viewer_page(&a).path, shots.join("b.png"));
-    assert_eq!(viewer_page(&a).place, "2 / 3");
+    assert_eq!(viewer_page(&a).place, "2 of 3");
     assert!(viewer_page(&a).chrome);
     press(&mut a, Btn::A);
     assert!(!viewer_page(&a).chrome, "A did not hide the viewer chrome");
@@ -293,8 +294,7 @@ fn files_walks_the_card_and_a_picture_steps_through_its_folder() {
         "Trip",
         "B did not go up a folder"
     );
-    press(&mut a, Btn::B);
-    assert!(matches!(a.phase(), Phase::Shelf), "{:?}", a.phase());
+    leave(&mut a);
 }
 
 #[test]
@@ -306,13 +306,15 @@ fn files_manages_copy_move_delete_rename_new_folder_and_protects_system() {
     std::fs::write(d.path().join("Notes/hello.txt"), "hi there").unwrap();
 
     let mut a = open_app(d.path(), "Files");
-    // System is protected from copy/cut/rename/delete.
+    // System is protected from copy/cut/rename/delete, so they are not offered.
     select_file(&mut a, "System");
     press(&mut a, Btn::X);
     let menu = files_page(&a).menu.unwrap();
     for label in ["Copy", "Cut", "Rename", "Delete"] {
-        let row = menu.rows.iter().find(|r| r.1 == label).unwrap();
-        assert!(!row.2, "{label} should be disabled on System");
+        assert!(
+            menu.rows.iter().all(|r| r.label != label),
+            "{label} should not be offered on System"
+        );
     }
     press(&mut a, Btn::B);
     assert!(files_page(&a).menu.is_none());
@@ -320,7 +322,7 @@ fn files_manages_copy_move_delete_rename_new_folder_and_protects_system() {
     // Enter Notes, copy hello.txt, go up with B, enter Dest, paste.
     select_file(&mut a, "Notes");
     press(&mut a, Btn::A);
-    assert_eq!(files_page(&a).crumbs, ["Card", "Notes"]);
+    assert_eq!(files_page(&a).crumbs, ["Files", "Notes"]);
     select_file(&mut a, "hello.txt");
     press(&mut a, Btn::X);
     pick_menu(&mut a, "Copy");
@@ -387,6 +389,71 @@ fn files_manages_copy_move_delete_rename_new_folder_and_protects_system() {
     assert!(matches!(a.phase(), Phase::Apps));
     assert!(d.path().join("Dest/q").is_dir());
     assert_eq!(files_page(&a).rows[files_page(&a).cursor].name, "q");
+}
+
+#[test]
+fn y_switches_files_between_a_list_and_a_grid_and_it_stays_switched() {
+    let d = tmp_root_with_carts(&["Emerald", "Fusion"]);
+    let mut a = open_app(d.path(), "Files");
+    assert!(!files_page(&a).grid);
+    press(&mut a, Btn::Y);
+    assert!(files_page(&a).grid, "Y did not switch to the grid");
+    // In the grid, Right steps along a row and Down a whole row.
+    press(&mut a, Btn::Right);
+    assert_eq!(files_page(&a).cursor, 1);
+    press(&mut a, Btn::Left);
+    let (cols, _) = slot_ui::files_grid(720, 480);
+    let n = files_page(&a).rows.len();
+    press(&mut a, Btn::Down);
+    assert_eq!(files_page(&a).cursor, cols.min(n - 1));
+    leave(&mut a);
+    let mut a = open_app(d.path(), "Files");
+    assert!(files_page(&a).grid, "the grid was not kept");
+    press(&mut a, Btn::Y);
+    assert!(!files_page(&a).grid);
+}
+
+#[test]
+fn a_book_on_the_shelf_shows_its_cover_or_its_first_lines() {
+    let d = tmp_root_with_carts(&["Emerald", "Fusion"]);
+    std::fs::create_dir_all(d.path().join("Books")).unwrap();
+    std::fs::write(
+        d.path().join("Books/Plain.txt"),
+        "Call me Ishmael.\n\nSome years ago",
+    )
+    .unwrap();
+    let png: &[u8] = b"\x89PNG\r\n\x1a\nnot really";
+    let book = stored_zip(&[
+        ("mimetype", b"application/epub+zip".as_slice()),
+        (
+            "META-INF/container.xml",
+            br#"<container><rootfiles><rootfile full-path="OEBPS/book.opf"/></rootfiles></container>"#,
+        ),
+        (
+            "OEBPS/book.opf",
+            br#"<package><metadata><meta name="cover" content="pic"/></metadata><manifest>
+<item id="pic" href="art/cover.png"/></manifest><spine/></package>"#,
+        ),
+        ("OEBPS/art/cover.png", png),
+    ]);
+    std::fs::write(d.path().join("Books/Covered.epub"), book).unwrap();
+    let mut a = open_app(d.path(), "Books");
+    let tile = |a: &App, name: &str| {
+        library_page(a)
+            .tiles
+            .into_iter()
+            .find(|t| t.name == name)
+            .unwrap()
+    };
+    until(&mut a, |a| !tile(a, "Plain").lines.is_empty());
+    assert_eq!(
+        tile(&a, "Plain").lines,
+        ["Call me Ishmael.", "Some years ago"]
+    );
+    until(&mut a, |a| tile(a, "Covered").picture.is_some());
+    let kept = tile(&a, "Covered").picture.unwrap();
+    assert!(kept.starts_with(d.path().join("Config/.covers")));
+    assert_eq!(std::fs::read(kept).unwrap(), png);
 }
 
 #[test]
@@ -496,14 +563,27 @@ fn music_plays_into_the_output_and_keeps_playing_once_the_page_is_closed() {
     tone(&d.path().join("Music/Album/01 Tone.wav"));
     tone(&d.path().join("Music/Album/02 Tone.wav"));
     let mut a = open_app(d.path(), "Music");
-    assert_eq!(music_page(&a).tracks, ["01 Tone", "02 Tone"]);
+    let tracks: Vec<(String, String)> = music_page(&a)
+        .tracks
+        .into_iter()
+        .map(|t| (t.name, t.album))
+        .collect();
+    assert_eq!(
+        tracks,
+        [
+            ("01 Tone".into(), "Album".into()),
+            ("02 Tone".into(), "Album".into())
+        ]
+    );
     assert!(!music_page(&a).loaded);
     press(&mut a, Btn::A);
-    until(&mut a, |a| {
-        music_page(a).status == "Playing 01 Tone, on after B"
-    });
+    until(&mut a, |a| music_page(a).now == Some(0));
     assert!(music_page(&a).loaded);
-    assert_eq!(music_page(&a).now, Some(0));
+    assert!(
+        music_page(&a).status.is_empty(),
+        "{}",
+        music_page(&a).status
+    );
     assert_eq!(music_page(&a).total, Some(2));
 
     let ring = slot::audio::Ring::new(4_800);
@@ -521,16 +601,16 @@ fn music_plays_into_the_output_and_keeps_playing_once_the_page_is_closed() {
     };
     assert!(heard(&ring), "nothing reached the output");
 
-    press(&mut a, Btn::B);
-    assert!(matches!(a.phase(), Phase::Shelf), "{:?}", a.phase());
+    leave(&mut a);
     assert_eq!(a.selected_stem(), Some("Music"));
     assert!(heard(&ring), "the music stopped with the page");
 
     press(&mut a, Btn::A);
-    assert!(
-        music_page(&a).status.starts_with("Playing "),
-        "{}",
-        music_page(&a).status
+    until(&mut a, |a| matches!(a.phase(), Phase::Apps));
+    assert_eq!(
+        music_page(&a).now,
+        Some(0),
+        "it lost the song it was playing"
     );
     press(&mut a, Btn::Y);
     until(&mut a, |a| !music_page(a).loaded);
@@ -577,7 +657,7 @@ fn a_video_shows_its_pictures_through_ffmpeg_and_a_pauses_it() {
     open_gallery(&mut a, "clip.mp4");
     let serial = |a: &App| match a.page_model() {
         Some(PageModel::Video(v)) => {
-            assert!(v.frame.serial == 0 || v.frame.rgba.len() == (680 * 440 * 4) as usize);
+            assert!(v.frame.serial == 0 || v.frame.rgba.len() == (720 * 480 * 4) as usize);
             v.frame.serial
         }
         other => panic!("no video is open: {other:?}"),
@@ -607,14 +687,17 @@ fn a_video_that_plays_to_its_end_goes_back_to_the_list_and_one_that_will_not_pla
     open_gallery(&mut a, "clip.mp4");
     assert!(matches!(a.page_model(), Some(PageModel::Video(_))));
     until(&mut a, |a| {
-        matches!(a.page_model(), Some(PageModel::App(AppPage::Gallery(_))))
+        matches!(a.page_model(), Some(PageModel::Screen(AppPage::Gallery(_))))
     });
     assert_eq!(gallery_page(&a).title, "Gallery");
     open_gallery(&mut a, "broken.mp4");
     until(&mut a, |a| {
-        matches!(a.page_model(), Some(PageModel::Text(_)))
+        matches!(a.page_model(), Some(PageModel::Screen(AppPage::Viewer(_))))
     });
-    assert_eq!(text_page(&a).lines, ["Could not play that video"]);
+    assert_eq!(
+        viewer_page(&a).error.as_deref(),
+        Some("Could not play that video")
+    );
     press(&mut a, Btn::B);
     assert_eq!(gallery_page(&a).title, "Gallery");
 }
