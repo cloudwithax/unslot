@@ -465,3 +465,15 @@ fn a_quiet_start_holds_no_device_until_the_first_sound() {
         "the first sound did not claim the device"
     );
 }
+
+#[test]
+fn a_usb_dac_comes_before_the_onboard_codec() {
+    assert_eq!(
+        slot::audio::devices(Some(1), &["plug:default"]),
+        ["plughw:1,0", "plug:default"]
+    );
+    assert_eq!(
+        slot::audio::devices(None, &["plug:default", "hw:0,0"]),
+        ["plug:default", "hw:0,0"]
+    );
+}

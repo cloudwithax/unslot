@@ -7,6 +7,7 @@ mod sfx;
 mod silence;
 mod sink;
 mod stub;
+mod usb;
 pub mod volume;
 
 pub use alsa::{release_for_suspend, set_hdmi, set_route, set_tv_sound, AlsaSink};
@@ -18,6 +19,7 @@ pub use sfx::Sfx;
 pub use silence::Silence;
 pub use sink::{AudioError, AudioSink};
 pub use stub::StubSink;
+pub use usb::devices;
 
 pub const OUTPUT_HZ: u32 = 48_000;
 

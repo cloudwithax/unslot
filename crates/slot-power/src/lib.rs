@@ -6,7 +6,8 @@ pub mod suspend;
 
 pub use device::{
     has_bit, kernel_lines, motor_change, read_only, read_only_in, record_first_frame, rumble_node,
-    trace_first_frame, uptime_seconds, xbox_hidraw, xbox_rumble, DevicePlatform,
+    trace_first_frame, uptime_seconds, usb_card, xbox_hidraw, xbox_rumble, DevicePlatform,
+    SOUND_CARDS,
 };
 pub use motor::Motor;
 pub use power::Power;

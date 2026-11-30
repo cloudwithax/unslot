@@ -11,6 +11,7 @@ use super::pacer::Pacer;
 use super::ring::Ring;
 use super::silence::Silence;
 use super::sink::{AudioError, AudioSink};
+use super::usb::present_usb_card;
 
 const SND_PCM_STREAM_PLAYBACK: c_int = 0;
 const SND_PCM_FORMAT_S16_LE: c_int = 2;
@@ -24,6 +25,8 @@ const PERIOD_FRAMES: usize = 512;
 const RELEASE_AFTER: Duration = Duration::from_secs(3);
 
 const DEVICES: [&str; 4] = ["plug:default", "default", "plughw:0,0", "hw:0,0"];
+
+const USB_CHECK_EVERY: Duration = Duration::from_secs(1);
 
 /// A device to try before the built-in ones: Bluetooth headphones, while they are connected.
 static ROUTE: Mutex<Option<String>> = Mutex::new(None);
@@ -71,17 +74,18 @@ pub fn set_tv_sound(on: bool) {
     }
 }
 
-fn devices() -> Vec<String> {
+/// Bluetooth headphones, then a USB audio card, then the TV, then the built-in output.
+fn devices(usb: Option<u32>) -> Vec<String> {
     let route = ROUTE.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let hdmi = if HDMI.load(Ordering::Relaxed) && TV_SOUND.load(Ordering::Relaxed) {
         &HDMI_DEVICES[..]
     } else {
         &[]
     };
+    let rest: Vec<&str> = hdmi.iter().chain(&DEVICES).copied().collect();
     route
         .into_iter()
-        .chain(hdmi.iter().map(|d| d.to_string()))
-        .chain(DEVICES.iter().map(|d| d.to_string()))
+        .chain(super::usb::devices(usb, &rest))
         .collect()
 }
 
@@ -144,9 +148,9 @@ impl Alsa {
         }
     }
 
-    fn open_pcm(&self, rate: u32) -> Result<*mut c_void, AudioError> {
+    fn open_pcm(&self, rate: u32, usb: Option<u32>) -> Result<*mut c_void, AudioError> {
         let mut last = AudioError::NoDevice;
-        for name in devices() {
+        for name in devices(usb) {
             let Ok(cname) = CString::new(name.as_str()) else {
                 continue;
             };
@@ -271,6 +275,7 @@ struct Playback {
     rate: u32,
     failing: bool,
     route: u64,
+    usb: Option<u32>,
 }
 
 fn play(ring: &Arc<Ring>, sample_rate: u32) -> Result<Playback, AudioError> {
@@ -283,6 +288,7 @@ fn play(ring: &Arc<Ring>, sample_rate: u32) -> Result<Playback, AudioError> {
         rate: sample_rate,
         failing: false,
         route: ROUTE_CHANGES.load(Ordering::Relaxed),
+        usb: present_usb_card(),
     })
 }
 
@@ -292,6 +298,7 @@ impl Playback {
         let span = Duration::from_secs_f64(PERIOD_FRAMES as f64 / self.rate as f64);
         let mut silence = Silence::quiet(RELEASE_AFTER);
         let mut pace = Pacer::new(span);
+        let mut usb_checked = Instant::now();
         while !stop.load(Ordering::Relaxed) {
             let filled = ft::span(ev::AUDIO_FILL, 0);
             ring.fill(&mut buf);
@@ -301,13 +308,26 @@ impl Playback {
                 self.route = route;
                 self.release();
             }
+            if usb_checked.elapsed() >= USB_CHECK_EVERY {
+                usb_checked = Instant::now();
+                let usb = present_usb_card();
+                if usb != self.usb {
+                    match usb {
+                        Some(n) => eprintln!("slot: audio moved to USB audio card {n}"),
+                        None => eprintln!("slot: audio moved off USB audio"),
+                    }
+                    self.usb = usb;
+                    self.release();
+                    self.failing = false;
+                }
+            }
             let hold = silence.hear(&buf, span);
             match (self.pcm, hold) {
                 (Some(_), false) if !held.load(Ordering::Relaxed) => {
                     self.release();
                     eprintln!("slot: audio released after silence");
                 }
-                (None, true) => match self.alsa.open_pcm(self.rate) {
+                (None, true) => match self.alsa.open_pcm(self.rate, self.usb) {
                     Ok(pcm) => {
                         eprintln!("slot: audio reopened at {:.1} ms", crate::boot_time::ms());
                         self.pcm = Some(pcm);
@@ -336,7 +356,12 @@ impl Playback {
                     let wrote = self.write(pcm, &buf);
                     ft::end(ev::AUDIO_WRITE, i64::from(wrote));
                     if !wrote {
-                        return;
+                        // A USB card pulled out mid-sound; the next check moves off it.
+                        if self.usb.is_none() {
+                            return;
+                        }
+                        self.release();
+                        continue;
                     }
                     if let (true, Some(delay)) = (ft::enabled(), self.alsa.delay) {
                         let mut frames: std::ffi::c_long = 0;
