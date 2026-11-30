@@ -13,24 +13,15 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use crate::list_page::{LIST_H, LIST_W};
-use crate::page::{legends_into, over, Legend, DIM, INK};
+use crate::list_page::{ListIcon, LIST_H, LIST_W};
+use crate::page::{label_into, legends_into, over, Legend, DIM, INK, LIT, LIT_INK};
 use crate::plate::UndoFace;
 use crate::text;
 
 const W: u32 = LIST_W;
 const H: u32 = LIST_H;
-const HEAD_H: u32 = 56;
-const FOOT_H: u32 = 44;
-const PAD: u32 = 16;
 
 type Rect = (u32, u32, u32, u32);
-
-const WINDOW: [u8; 4] = [0x16, 0x16, 0x1b, 0xf6];
-const PANEL: [u8; 4] = [0x22, 0x22, 0x2a, 0xff];
-const RULE: [u8; 4] = [0x2e, 0x2e, 0x38, 0xff];
-const FAINT: [u8; 4] = [0x6a, 0x6a, 0x76, 0xff];
-const DARK: [u8; 4] = [0x14, 0x12, 0x10, 0xff];
 
 /// Each app's colour.
 pub const FILES_ACCENT: [u8; 3] = [0xf0, 0xa2, 0x3a];
@@ -38,7 +29,6 @@ pub const GALLERY_ACCENT: [u8; 3] = [0x4c, 0xa8, 0xf0];
 pub const MUSIC_ACCENT: [u8; 3] = [0xe8, 0x47, 0x3f];
 pub const BOOKS_ACCENT: [u8; 3] = [0x5f, 0xc8, 0x7a];
 pub const MANUALS_ACCENT: [u8; 3] = [0xa8, 0x80, 0xf0];
-pub const PLAYTIME_ACCENT: [u8; 3] = [0x38, 0xc8, 0xb8];
 
 /// The apps' icons, from the symbols font.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -335,7 +325,7 @@ pub struct MusicTrack {
 /// One game's row on the Playtime screen.
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct PlaytimeRow {
-    /// Short system badge: "GBA", "PS", "SNES".
+    /// Short system badge: "GBA", "PS", "SNES", used as a fallback when the cart has no icon.
     pub system: String,
     /// Clean game title.
     pub name: String,
@@ -345,6 +335,8 @@ pub struct PlaytimeRow {
     pub detail: String,
     /// Share of the most-played game, 0.0..=1.0.
     pub share: f32,
+    /// The game's cart, card or disc with its label, shrunk like Search's rows.
+    pub icon: Option<ListIcon>,
 }
 
 #[derive(Clone, PartialEq, Debug, Default)]
@@ -463,38 +455,6 @@ pub fn library_grid(w: u32, h: u32) -> (usize, usize) {
 
 pub use gallery::video_osd;
 
-// The window every app is drawn in: its icon and name across the top, and a rule over its
-// footer.
-fn chrome(s: &mut Sheet, accent: [u8; 3], glyph: Glyph, title: &str, meta: &str) {
-    s.round((0, 0, W, H), 16, WINDOW);
-    s.round((PAD, 10, 36, 36), 10, opaque(accent));
-    s.glyph(glyph, PAD + 18, 28, 22.0, DARK);
-    s.text((PAD + 48, 8, 360, 40), title, INK, 20.0, Align::Left);
-    s.text((W - PAD - 240, 8, 240, 40), meta, DIM, 14.0, Align::Right);
-    s.fill((0, HEAD_H, W, 1), RULE);
-}
-
-fn footer(s: &mut Sheet, status: &str, legends: &[Legend]) {
-    let y = H - FOOT_H;
-    s.fill((0, y, W, 1), RULE);
-    s.text((PAD, y, 220, FOOT_H), status, DIM, 14.0, Align::Left);
-    legends_into(
-        &mut s.px,
-        W,
-        (240, y + 2, W - 240 - PAD, FOOT_H - 2),
-        legends,
-        INK,
-    );
-}
-
-fn opaque(c: [u8; 3]) -> [u8; 4] {
-    [c[0], c[1], c[2], 0xff]
-}
-
-fn tinted(c: [u8; 3], a: u8) -> [u8; 4] {
-    [c[0], c[1], c[2], a]
-}
-
 /// The first of `count` things in view, `shown` at a time, keeping `cursor` in view and as near
 /// the middle as the ends allow; in steps of `step`, for a grid's rows.
 fn first_shown(count: usize, cursor: usize, shown: usize, step: usize) -> usize {
@@ -507,10 +467,24 @@ fn first_shown(count: usize, cursor: usize, shown: usize, step: usize) -> usize 
         * step
 }
 
-const CRUMB_H: u32 = 36;
+// Drawn on the same transparent 680x440 ground, typography and highlight bar as ListPage, so
+// Playtime belongs alongside Settings, RetroShelf and Wi-Fi instead of in a window of its own.
+const PLAYTIME_TITLE_H: u32 = 32;
+const PLAYTIME_STATUS_Y: u32 = 34;
+const PLAYTIME_STATUS_H: u32 = 26;
+const PLAYTIME_ROWS_Y: u32 = 68;
+const PLAYTIME_ROW_H: u32 = 52;
+pub const PLAYTIME_ROWS: usize = 6;
+const PLAYTIME_HINTS_H: u32 = 40;
+const PLAYTIME_PAD: u32 = 18;
+const PLAYTIME_ICON_BOX: u32 = 52;
 
-const PLAYTIME_ROW_H: u32 = 48;
-const PLAYTIME_ROWS: usize = 6;
+const LIT_DIM: [u8; 4] = [0x5a, 0x56, 0x52, 0xff];
+const TAG_BG: [u8; 4] = [0xf6, 0xf4, 0xef, 0x1a];
+const TAG_LIT_BG: [u8; 4] = [0x1a, 0x18, 0x16, 0x18];
+const METER_TRACK: [u8; 4] = [0xf6, 0xf4, 0xef, 0x24];
+const METER_FILL: [u8; 4] = [0xf6, 0xf4, 0xef, 0xd8];
+const METER_LIT_TRACK: [u8; 4] = [0x1a, 0x18, 0x16, 0x22];
 
 impl PlaytimePage {
     pub fn first_shown(&self) -> usize {
@@ -518,46 +492,54 @@ impl PlaytimePage {
     }
 
     fn draw(&self, s: &mut Sheet) {
-        chrome(s, PLAYTIME_ACCENT, Glyph::Game, "Playtime", &self.sort);
-        let sy = HEAD_H + 1;
-        s.fill((0, sy, W, CRUMB_H), [0x1b, 0x1b, 0x21, 0xff]);
-        s.fill((0, sy + CRUMB_H, W, 1), RULE);
-        let right_w = if self.sync_badge.is_empty() { 0 } else { 210 };
-        s.text(
-            (PAD, sy, W - 2 * PAD - right_w, CRUMB_H),
-            &self.summary,
-            INK,
-            14.0,
-            Align::Left,
+        let title = match self.sort.is_empty() {
+            true => "Playtime".to_string(),
+            false => format!("Playtime \u{b7} {}", self.sort),
+        };
+        label_into(
+            &mut s.px,
+            W,
+            (0, 0, W, PLAYTIME_TITLE_H),
+            &title,
+            DIM,
+            20.0,
+            true,
         );
-        if !self.sync_badge.is_empty() {
-            s.text(
-                (W - PAD - right_w, sy, right_w, CRUMB_H),
-                &self.sync_badge,
-                opaque(PLAYTIME_ACCENT),
-                13.0,
-                Align::Right,
+        let subtitle = match self.sync_badge.is_empty() {
+            true => self.summary.clone(),
+            false => format!("{} \u{b7} {}", self.summary, self.sync_badge),
+        };
+        label_into(
+            &mut s.px,
+            W,
+            (0, PLAYTIME_STATUS_Y, W, PLAYTIME_STATUS_H),
+            &subtitle,
+            INK,
+            18.0,
+            false,
+        );
+
+        if self.rows.is_empty() {
+            label_into(
+                &mut s.px,
+                W,
+                (0, 184, W, 28),
+                "No playtime recorded yet",
+                INK,
+                18.0,
+                false,
+            );
+            label_into(
+                &mut s.px,
+                W,
+                (0, 214, W, 24),
+                "Play any game to start tracking",
+                DIM,
+                15.0,
+                false,
             );
         }
 
-        let top = HEAD_H + CRUMB_H + 6;
-        if self.rows.is_empty() {
-            s.glyph(Glyph::Game, W / 2, top + 96, 64.0, FAINT);
-            s.text(
-                (0, top + 138, W, 28),
-                "No playtime recorded yet",
-                DIM,
-                16.0,
-                Align::Centre,
-            );
-            s.text(
-                (0, top + 166, W, 24),
-                "Play any game to start tracking",
-                FAINT,
-                13.0,
-                Align::Centre,
-            );
-        }
         let first = self.first_shown();
         for (slot, (at, row)) in self
             .rows
@@ -567,60 +549,101 @@ impl PlaytimePage {
             .take(PLAYTIME_ROWS)
             .enumerate()
         {
-            let y = top + slot as u32 * PLAYTIME_ROW_H;
+            let y = PLAYTIME_ROWS_Y + slot as u32 * PLAYTIME_ROW_H;
             let lit = at == self.cursor;
             if lit {
-                s.round(
-                    (8, y + 1, W - 30, PLAYTIME_ROW_H - 2),
-                    9,
-                    tinted(PLAYTIME_ACCENT, 0x2a),
-                );
-                s.round(
-                    (8, y + 10, 4, PLAYTIME_ROW_H - 20),
-                    2,
-                    opaque(PLAYTIME_ACCENT),
+                s.round((0, y + 3, W, PLAYTIME_ROW_H - 6), 8, LIT);
+            }
+            let (ink, sub, tag_bg, tag_ink, track, fill) = match lit {
+                true => (
+                    LIT_INK,
+                    LIT_DIM,
+                    TAG_LIT_BG,
+                    LIT_INK,
+                    METER_LIT_TRACK,
+                    LIT_INK,
+                ),
+                false => (INK, DIM, TAG_BG, DIM, METER_TRACK, METER_FILL),
+            };
+            if let Some(icon) = &row.icon {
+                let x = PLAYTIME_PAD + (PLAYTIME_ICON_BOX - icon.w) / 2;
+                let iy = y + (PLAYTIME_ROW_H - icon.h) / 2;
+                over(&mut s.px, W, &icon.rgba, icon.w, icon.h, x, iy);
+            } else {
+                s.round((PLAYTIME_PAD, y + 14, PLAYTIME_ICON_BOX, 24), 5, tag_bg);
+                s.text(
+                    (PLAYTIME_PAD, y + 14, PLAYTIME_ICON_BOX, 24),
+                    &row.system,
+                    tag_ink,
+                    12.0,
+                    Align::Centre,
                 );
             }
-            s.round(
-                (20, y + 12, 60, 24),
-                6,
-                if lit {
-                    tinted(PLAYTIME_ACCENT, 0x44)
-                } else {
-                    PANEL
-                },
+
+            let name_x = PLAYTIME_PAD + PLAYTIME_ICON_BOX + 12;
+            let right_w = 198;
+            let right_x = W - PLAYTIME_PAD - right_w;
+            let name_w = right_x - name_x - 10;
+            s.text(
+                (name_x, y + 6, name_w, 24),
+                &row.name,
+                ink,
+                19.0,
+                Align::Left,
             );
             s.text(
-                (20, y + 12, 60, 24),
-                &row.system,
-                if lit { opaque(PLAYTIME_ACCENT) } else { DIM },
-                11.0,
-                Align::Centre,
-            );
-            s.text((90, y + 4, 410, 24), &row.name, INK, 16.0, Align::Left);
-            s.text(
-                (510, y + 4, 134, 24),
+                (right_x, y + 6, right_w, 24),
                 &row.duration,
-                if lit { opaque(PLAYTIME_ACCENT) } else { INK },
-                15.0,
+                ink,
+                18.0,
                 Align::Right,
             );
-            s.bar((90, y + 34, 330, 5), row.share, PLAYTIME_ACCENT);
-            s.text((430, y + 27, 214, 18), &row.detail, DIM, 12.0, Align::Right);
+
+            // Share of the most-played game, as a clean monochrome pill meter matching About.
+            let bar_w = name_w.min(320);
+            let bar_h = 4;
+            let bar_y = y + 36;
+            s.round((name_x, bar_y, bar_w, bar_h), bar_h / 2, track);
+            let filled = (bar_w as f32 * row.share.clamp(0.0, 1.0)).round() as u32;
+            if row.share > 0.0 {
+                s.round((name_x, bar_y, filled.max(bar_h), bar_h), bar_h / 2, fill);
+            }
+            if !row.detail.is_empty() {
+                s.text(
+                    (right_x, y + 29, right_w, 16),
+                    &row.detail,
+                    sub,
+                    12.5,
+                    Align::Right,
+                );
+            }
         }
-        s.scrollbar(
-            (
-                W - 14,
-                top + 4,
-                4,
-                PLAYTIME_ROWS as u32 * PLAYTIME_ROW_H - 8,
-            ),
-            first,
-            PLAYTIME_ROWS,
-            self.rows.len(),
-            PLAYTIME_ACCENT,
+
+        if self.rows.len() > PLAYTIME_ROWS {
+            let more = format!("{} of {}", self.cursor + 1, self.rows.len());
+            label_into(
+                &mut s.px,
+                W,
+                (
+                    0,
+                    PLAYTIME_ROWS_Y + PLAYTIME_ROWS as u32 * PLAYTIME_ROW_H + 1,
+                    W,
+                    16,
+                ),
+                &more,
+                DIM,
+                12.0,
+                false,
+            );
+        }
+
+        legends_into(
+            &mut s.px,
+            W,
+            (0, H - PLAYTIME_HINTS_H, W, PLAYTIME_HINTS_H),
+            &self.legends,
+            INK,
         );
-        footer(s, &self.status, &self.legends);
     }
 }
 
@@ -776,32 +799,6 @@ impl Sheet {
             r,
             c,
         );
-    }
-
-    fn bar(&mut self, (x, y, w, h): (u32, u32, u32, u32), done: f32, accent: [u8; 3]) {
-        self.round((x, y, w, h), h / 2, [0xff, 0xff, 0xff, 0x30]);
-        let filled = (w as f32 * done.clamp(0.0, 1.0)).round() as u32;
-        if filled > 0 {
-            self.round((x, y, filled.max(h), h), h / 2, opaque(accent));
-        }
-    }
-
-    /// Where a list stands in all of it, for one longer than is shown.
-    fn scrollbar(
-        &mut self,
-        (x, y, w, h): (u32, u32, u32, u32),
-        first: usize,
-        shown: usize,
-        all: usize,
-        accent: [u8; 3],
-    ) {
-        if all <= shown {
-            return;
-        }
-        self.round((x, y, w, h), w / 2, [0xff, 0xff, 0xff, 0x18]);
-        let thumb = (h as usize * shown / all).max(20) as u32;
-        let at = ((h - thumb) as usize * first / (all - shown)) as u32;
-        self.round((x, y + at, w, thumb), w / 2, tinted(accent, 0xd0));
     }
 
     fn image(&mut self, src: &[u8], w: u32, h: u32, x: u32, y: u32) {

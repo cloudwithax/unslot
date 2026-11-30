@@ -204,6 +204,10 @@ fn playtime_screen_ranks_sorts_renders_and_jumps_to_game_on_shelf() {
     assert_eq!(names, ["Chrono", "Zelda", "Tetris"]);
     assert_eq!(page.rows[0].system, "SNES");
     assert_eq!(page.rows[0].duration, "15m");
+    assert!(
+        page.rows[0].icon.is_some(),
+        "visible playtime rows should carry shrunk cart art like Search"
+    );
 
     // Rendering the PlaytimePage produces a full 680x440 page face with visible ink.
     let face = AppPage::Playtime(page).face();

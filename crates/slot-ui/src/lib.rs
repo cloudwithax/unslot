@@ -9,7 +9,7 @@ pub use app_pages::{
     wrap_reader, AppPage, Cover, Dialog, FileIcon, FileRow, FilesPage, GalleryPage, Glyph,
     LibraryPage, Menu, MenuRow, MusicPage, MusicTrack, PlaytimePage, PlaytimeRow, ReaderPage, Tile,
     VideoOsd, ViewerPage, BOOKS_ACCENT, FILES_ACCENT, GALLERY_ACCENT, MANUALS_ACCENT, MUSIC_ACCENT,
-    PLAYTIME_ACCENT, READER_PX, READER_TEXT_W,
+    PLAYTIME_ROWS, READER_PX, READER_TEXT_W,
 };
 mod art;
 pub use art::{contain, cover, decode_bytes as decode_picture, is_cutout};

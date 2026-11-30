@@ -5349,6 +5349,50 @@ impl App {
         }
     }
 
+    fn open_playtime(&mut self, cursor: usize, sort: PlaytimeSort) {
+        self.make_playtime_icons(cursor, sort);
+        self.phase = Phase::Playtime { cursor, sort };
+    }
+
+    /// Makes the cart, card or disc pictures for the Playtime rows currently in view.
+    fn make_playtime_icons(&mut self, cursor: usize, sort: PlaytimeSort) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        let ranked = self.playtime.ranked(sort);
+        if ranked.is_empty() {
+            return;
+        }
+        let cursor = cursor.min(ranked.len() - 1);
+        let page = slot_ui::PlaytimePage {
+            rows: vec![slot_ui::PlaytimeRow::default(); ranked.len()],
+            cursor,
+            ..slot_ui::PlaytimePage::default()
+        };
+        let first = page.first_shown();
+        let wanted: Vec<(Platform, String)> = ranked
+            .iter()
+            .skip(first)
+            .take(slot_ui::PLAYTIME_ROWS)
+            .filter_map(|g| {
+                let platform = crate::playtime::platform_from_dir(&g.platform)?;
+                let key = (platform, g.stem.clone());
+                (!self.search_icons.contains_key(&key)).then_some(key)
+            })
+            .collect();
+        for key in wanted {
+            let Some(cart) = self
+                .all_carts
+                .iter()
+                .find(|c| c.platform == key.0 && c.stem == key.1)
+            else {
+                continue;
+            };
+            let face = crate::label_cache::face(&root, cart);
+            self.search_icons.insert(key, ListIcon::of(&face));
+        }
+    }
+
     fn playtime_input(&mut self, cursor: usize, sort: PlaytimeSort, action: Action) {
         if matches!(action, Action::GbaDown(Btn::B) | Action::QuickMenu) {
             self.phase = Phase::QuickMenu {
@@ -5364,10 +5408,7 @@ impl App {
             return;
         }
         if action == Action::GbaDown(Btn::Y) {
-            self.phase = Phase::Playtime {
-                cursor: 0,
-                sort: sort.next(),
-            };
+            self.open_playtime(0, sort.next());
             return;
         }
         let ranked = self.playtime.ranked(sort);
@@ -5391,7 +5432,7 @@ impl App {
             }
             _ => return,
         };
-        self.phase = Phase::Playtime { cursor: next, sort };
+        self.open_playtime(next, sort);
     }
 
     fn playtime_page(&self, cursor: usize, sort: PlaytimeSort) -> slot_ui::PlaytimePage {
@@ -5430,12 +5471,15 @@ impl App {
                     (true, false) => when,
                     (true, true) => String::new(),
                 };
+                let icon =
+                    platform.and_then(|p| self.search_icons.get(&(p, g.stem.clone())).cloned());
                 slot_ui::PlaytimeRow {
                     system,
                     name,
                     duration: crate::playtime::format_duration(g.total_secs),
                     detail,
                     share: g.total_secs as f32 / max_secs as f32,
+                    icon,
                 }
             })
             .collect();
@@ -5552,10 +5596,7 @@ impl App {
                     (RetroshelfPage::Main { cursor }, None)
                 }
                 (2, Action::GbaDown(Btn::A)) => {
-                    self.phase = Phase::Playtime {
-                        cursor: 0,
-                        sort: PlaytimeSort::MostPlayed,
-                    };
+                    self.open_playtime(0, PlaytimeSort::MostPlayed);
                     return;
                 }
                 _ => return,
@@ -7025,10 +7066,7 @@ impl App {
                 }
             }
             QuickRow::Playtime => {
-                self.phase = Phase::Playtime {
-                    cursor: 0,
-                    sort: PlaytimeSort::MostPlayed,
-                }
+                self.open_playtime(0, PlaytimeSort::MostPlayed);
             }
             QuickRow::Retroshelf => {
                 self.phase = Phase::Retroshelf {
