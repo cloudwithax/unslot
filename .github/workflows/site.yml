@@ -1,0 +1,20 @@
+name: site
+
+# unslot.clxud.dev names the latest release, baked in when it is built. Releases go out as drafts
+# and are published by hand, so ask the site to rebuild then rather than wait for its own check.
+on:
+  release:
+    types: [published]
+
+permissions: {}
+
+jobs:
+  rebuild:
+    name: rebuild unslot-site
+    runs-on: ubuntu-latest
+    steps:
+      # SITE_DISPATCH_TOKEN: a fine-grained token for cloudwithax/unslot-site with Contents read and write.
+      - name: Send unslot-release to unslot-site
+        env:
+          GH_TOKEN: ${{ secrets.SITE_DISPATCH_TOKEN }}
+        run: gh api repos/cloudwithax/unslot-site/dispatches -f event_type=unslot-release
