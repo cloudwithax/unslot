@@ -910,3 +910,62 @@ fn the_device_tells_romm_it_takes_games_sent_to_it() {
     let put = http.sent_to("PUT /api/devices/dae4");
     assert_eq!(json_of(&put[0].1)["capabilities"]["remote_install"], true);
 }
+
+#[test]
+fn save_states_sync_both_ways_per_core_with_thumbnails() {
+    let d = card_with(&[("Tennis (World)", Some(b"SRAM"))]);
+    let core = slot_store::core_for_platform(d.path(), "Tennis (World)", Platform::Gb);
+    let ring = StateRing::new(d.path(), Platform::Gb, core, "Tennis (World)");
+    ring.write_resume(b"LOCAL_RESUME").unwrap();
+    ring.push(b"LOCAL_SLOT", b"PNGDATA", "2026-12-01_10-00-00")
+        .unwrap();
+
+    // Remote has:
+    // - a missing-locally manual state (id 10) for the SAME core + screenshot (id 99) -> download
+    // - a state (id 11) for a DIFFERENT core ("gambatte") -> must be ignored
+    let states_json = format!(
+        r#"[
+            {{"id":10,"rom_id":1,"file_name":"2026-12-02_12-00-00.state","emulator":"{c}","core":"{c}","content_hash":"deadbeef","updated_at":"2099-01-01T00:00:00Z","missing_from_fs":false,"screenshot":{{"id":99}}}},
+            {{"id":11,"rom_id":1,"file_name":"resume.state","emulator":"other_core","core":"other_core","content_hash":"cafebabe","updated_at":"2099-01-01T00:00:00Z","missing_from_fs":false,"screenshot":null}}
+        ]"#,
+        c = core.as_str()
+    );
+    let mut http = library()
+        .on(
+            "/api/sync/negotiate",
+            200,
+            r#"{"session_id":5,"operations":[]}"#,
+        )
+        .on("/api/states?", 200, states_json)
+        .on("/api/states/10/content", 200, b"REMOTE_SLOT".to_vec())
+        .on("/api/screenshots/99/content", 200, b"REMOTE_PNG".to_vec());
+    let synced = romm::sync_saves(&mut http, &signed_in(), d.path()).unwrap();
+    assert_eq!((synced.sent, synced.fetched, synced.failed), (2, 1, 0));
+
+    // Local resume.state and manual state were uploaded with core scoping.
+    let ups = http.sent_to("POST /api/states?");
+    assert_eq!(ups.len(), 2, "{ups:?}");
+    assert!(ups
+        .iter()
+        .all(|(u, ..)| u.contains(&format!("core={}", core.as_str()))));
+
+    // Remote state and its screenshot were downloaded into the core's state dir,
+    // and the different-core resume.state did NOT overwrite our local resume.
+    let dir = d
+        .path()
+        .join("States/GB")
+        .join(core.as_str())
+        .join("Tennis (World)");
+    assert_eq!(
+        std::fs::read(dir.join("2026-12-02_12-00-00.state")).unwrap(),
+        b"REMOTE_SLOT"
+    );
+    assert_eq!(
+        std::fs::read(dir.join("2026-12-02_12-00-00.png")).unwrap(),
+        b"REMOTE_PNG"
+    );
+    assert_eq!(
+        ring.read_resume().unwrap().as_deref(),
+        Some(&b"LOCAL_RESUME"[..])
+    );
+}

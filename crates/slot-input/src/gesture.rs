@@ -51,6 +51,8 @@ pub enum Action {
     PowerOff,
     LidClose,
     LidOpen,
+    /// Menu + R1: capture the current screen into the Pictures gallery.
+    Screenshot,
 }
 
 #[derive(Copy, Clone, Default)]
@@ -211,7 +213,7 @@ impl Gestures {
     }
 
     fn down(&mut self, b: Btn, now: Millis) -> Vec<Action> {
-        if let Some((bit, action)) = self.menu_display_chord(b) {
+        if let Some((bit, action)) = self.menu_chord(b) {
             self.menu = Menu::Chorded;
             self.chord_held |= bit;
             return vec![action];
@@ -477,11 +479,17 @@ impl Gestures {
 }
 
 impl Gestures {
-    fn menu_display_chord(&self, b: Btn) -> Option<(u16, Action)> {
-        if !self.menu_dpad_display || !matches!(self.menu, Menu::Held(_) | Menu::Chorded) {
+    fn menu_chord(&self, b: Btn) -> Option<(u16, Action)> {
+        if !matches!(self.menu, Menu::Held(_) | Menu::Chorded) {
             return None;
         }
-        display_chord(b)
+        if b == Btn::R1 {
+            return Some((32, Action::Screenshot));
+        }
+        if self.menu_dpad_display {
+            return display_chord(b);
+        }
+        None
     }
 }
 

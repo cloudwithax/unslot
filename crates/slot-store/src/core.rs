@@ -99,10 +99,11 @@ pub enum Core {
     ViceX64sc,
     Crocods,
     Nekop2,
+    Armgba,
 }
 
 impl Core {
-    pub const ALL: [Core; 83] = [
+    pub const ALL: [Core; 84] = [
         Core::Mgba,
         Core::Gpsp,
         Core::Fceumm,
@@ -186,6 +187,7 @@ impl Core {
         Core::ViceX64sc,
         Core::Crocods,
         Core::Nekop2,
+        Core::Armgba,
     ];
 
     /// The core's file name without `_libretro` and the extension, as the buildbot names it.
@@ -274,6 +276,7 @@ impl Core {
             Core::ViceX64sc => "vice_x64sc",
             Core::Crocods => "crocods",
             Core::Nekop2 => "nekop2",
+            Core::Armgba => "armgba",
         }
     }
 
@@ -366,6 +369,7 @@ impl Core {
             Core::ViceX64sc => "VICE x64sc",
             Core::Crocods => "CrocoDS",
             Core::Nekop2 => "Neko Project II",
+            Core::Armgba => "armGBA",
         }
     }
 
@@ -389,6 +393,15 @@ impl Core {
     /// on is.
     pub fn download_only(self) -> bool {
         self.index() >= Core::VbaNext.index()
+    }
+
+    /// Upstream GitHub `(owner/repo, tag)` release for curated third-party cores that are fetched
+    /// directly from GitHub rather than mirrored from the libretro buildbot.
+    pub fn github_release(self) -> Option<(&'static str, &'static str)> {
+        match self {
+            Core::Armgba => Some(("Arqulation/arqGBA", "v2.1.1")),
+            _ => None,
+        }
     }
 
     /// Whether the core can be opened: it came with unslot, or it has been downloaded. PICO-8

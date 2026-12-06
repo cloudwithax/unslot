@@ -10,6 +10,10 @@ pub const EV_SW: u16 = 0x05;
 pub const SW_LID: u16 = 0x00;
 
 pub const EV_ABS: u16 = 0x03;
+pub const ABS_X: u16 = 0x00;
+pub const ABS_Y: u16 = 0x01;
+pub const ABS_RX: u16 = 0x03;
+pub const ABS_RY: u16 = 0x04;
 pub const ABS_HAT0X: u16 = 0x10;
 pub const ABS_HAT0Y: u16 = 0x11;
 pub const ABS_GAS: u16 = 0x09;
@@ -54,6 +58,16 @@ pub struct Hat {
 impl Hat {
     pub fn steer_with_stick(&mut self, on: bool) {
         self.steers = on;
+    }
+
+    /// Feeds only genuine hat events (`ABS_HAT0X`/`ABS_HAT0Y`), avoiding any collision between
+    /// raw `ABS_Z` (0x02) trigger axes and the synthetic `ABS_LSX` (0x02) code used for scaled
+    /// stick steering.
+    pub fn feed_hat(&mut self, ev: Ev) -> Vec<RawEvent> {
+        match ev.code {
+            ABS_HAT0X | ABS_HAT0Y => self.feed(ev),
+            _ => Vec::new(),
+        }
     }
 
     pub fn feed(&mut self, ev: Ev) -> Vec<RawEvent> {
@@ -115,9 +129,18 @@ impl Triggers {
 
     /// L2 on the first of `codes` and R2 on the second, each pulling as far as its `max`.
     pub fn on(codes: [u16; 2], max: [i32; 2]) -> Triggers {
+        Triggers::on_ranges(codes, max.map(|m| (0, m)))
+    }
+
+    /// L2 on the first of `codes` and R2 on the second, using the true `(min, max)` midpoint
+    /// reported by the kernel (handling `0..255`, `0..1023`, and `-32768..32767` triggers alike).
+    pub fn on_ranges(codes: [u16; 2], ranges: [(i32, i32); 2]) -> Triggers {
         Triggers {
             codes,
-            half: max.map(|m| m / 2),
+            half: ranges.map(|(min, max)| {
+                let (lo, hi) = (i64::from(min.min(max)), i64::from(min.max(max)));
+                (lo + (hi - lo) / 2) as i32
+            }),
             held: [false; 2],
         }
     }
@@ -211,6 +234,32 @@ pub fn pad_to_raw(ev: Ev) -> Option<RawEvent> {
     }
 }
 
+/// Picks the analog trigger axes for an external USB or Bluetooth gamepad from its `abs`
+/// capability bitmap, avoiding any axis already claimed by `sticks`.
+pub fn trigger_axes_for_pad(abs: &str, sticks: Option<[u16; 4]>) -> Option<[u16; 2]> {
+    let taken = |code: u16| sticks.is_some_and(|axes| axes.contains(&code));
+    if has_bit(abs, ABS_BRAKE) && has_bit(abs, ABS_GAS) && !taken(ABS_BRAKE) && !taken(ABS_GAS) {
+        return Some([ABS_BRAKE, ABS_GAS]);
+    }
+    if has_bit(abs, ABS_Z) && has_bit(abs, ABS_RZ) && !taken(ABS_Z) && !taken(ABS_RZ) {
+        return Some([ABS_Z, ABS_RZ]);
+    }
+    None
+}
+
+/// Whether a USB pad has only `ABS_X` and `ABS_Y` (no hat and no second stick/triggers), like
+/// classic 2-axis USB NES/SNES/DragonRise controllers that report their d-pad on X and Y.
+pub fn is_two_axis_dpad(abs: &str) -> bool {
+    has_bit(abs, ABS_X)
+        && has_bit(abs, ABS_Y)
+        && !has_bit(abs, ABS_HAT0X)
+        && !has_bit(abs, ABS_HAT0Y)
+        && !has_bit(abs, ABS_Z)
+        && !has_bit(abs, ABS_RX)
+        && !has_bit(abs, ABS_RY)
+        && !has_bit(abs, ABS_RZ)
+}
+
 /// A Bluetooth or USB pad's button, by the codes Linux gives a gamepad. The face buttons go by
 /// the letters an Xbox pad prints on them, so its bottom button is A.
 pub fn pad_code_to_btn(code: u16) -> Option<Btn> {
@@ -223,11 +272,31 @@ pub fn pad_code_to_btn(code: u16) -> Option<Btn> {
         0x137 => Btn::R1,
         0x138 => Btn::L2,
         0x139 => Btn::R2,
-        0x13a => Btn::Select,
+        0x13a | 158 => Btn::Select,
         0x13b => Btn::Start,
-        0x13c => Btn::Menu,
+        0x13c | 172 => Btn::Menu,
         0x13d => Btn::L3,
         0x13e => Btn::R3,
+        // Digital d-pad buttons (Switch Pro, DualSense, Nintendo/8BitDo D-Input).
+        0x220 => Btn::Up,
+        0x221 => Btn::Down,
+        0x222 => Btn::Left,
+        0x223 => Btn::Right,
+        // Generic USB HID joystick buttons (DragonRise, iBuffalo, retro USB pads).
+        0x120 => Btn::A,
+        0x121 => Btn::B,
+        0x122 => Btn::X,
+        0x123 => Btn::Y,
+        0x124 => Btn::L1,
+        0x125 => Btn::R1,
+        0x126 => Btn::L2,
+        0x127 => Btn::R2,
+        0x128 => Btn::Select,
+        0x129 => Btn::Start,
+        0x12a => Btn::L3,
+        0x12b => Btn::R3,
+        115 => Btn::VolUp,
+        114 => Btn::VolDown,
         _ => return None,
     })
 }
@@ -280,18 +349,32 @@ pub fn is_trimui_pad(sys: &Path, node: &Path) -> bool {
         .is_some_and(|name| name.trim() == TRIMUI_PAD)
 }
 
-/// Whether `node` is a pad paired or plugged in, not the handheld's own buttons, which are on
-/// the host bus.
+/// Whether `node` is a pad paired or plugged in, not the handheld's own buttons (which are on
+/// the host bus) and not a USB audio headset or keyboard media device (which lacks gamepad keys).
 pub fn is_pad(sys: &Path, node: &Path) -> bool {
-    node.file_name()
-        .and_then(|n| std::fs::read_to_string(sys.join(n).join("device/id/bustype")).ok())
+    let Some(name) = node.file_name() else {
+        return false;
+    };
+    let dev = sys.join(name).join("device");
+    let bus_ok = std::fs::read_to_string(dev.join("id/bustype"))
+        .ok()
         .and_then(|bus| u16::from_str_radix(bus.trim(), 16).ok())
-        .is_some_and(|bus| bus == BUS_USB || bus == BUS_BLUETOOTH)
+        .is_some_and(|bus| bus == BUS_USB || bus == BUS_BLUETOOTH);
+    if !bus_ok {
+        return false;
+    }
+    let keys = std::fs::read_to_string(dev.join("capabilities/key")).unwrap_or_default();
+    GAMEPAD_KEYS.iter().any(|&bit| has_bit(&keys, bit))
 }
 
-const WANTED: [u16; 15] = [
-    0x130, 0x131, 0x132, 0x133, 0x134, 0x135, 0x136, 0x137, 0x138, 0x13a, 0x13b, 0x162, 115, 114,
-    116,
+const GAMEPAD_KEYS: [u16; 14] = [
+    0x120, 0x121, 0x130, 0x131, 0x132, 0x133, 0x134, 0x136, 0x137, 0x13a, 0x13b, 0x220, 0x221,
+    0x222,
+];
+
+const WANTED: [u16; 17] = [
+    0x120, 0x130, 0x131, 0x132, 0x133, 0x134, 0x135, 0x136, 0x137, 0x138, 0x13a, 0x13b, 0x162,
+    0x220, 115, 114, 116,
 ];
 
 pub use slot_power::has_bit;

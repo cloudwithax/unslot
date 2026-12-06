@@ -21,7 +21,15 @@ PATH="$PATH:/usr/sbin:/sbin"
 TARGET="$1"
 TREE="$2"
 OUT="$3"
-BASEOS_VERSION="${BASEOS_VERSION:-1.4.0}"
+# BaseOS's latest release unless BASEOS_VERSION names one, as 1.5.4.
+if [ -z "${BASEOS_VERSION:-}" ]; then
+	latest="$(curl -fsSIL -o /dev/null -w '%{url_effective}' https://github.com/pvaibhav/BaseOS/releases/latest)"
+	BASEOS_VERSION="${latest##*/v}"
+	case "$BASEOS_VERSION" in
+	[0-9]*.[0-9]*) ;;
+	*) echo "no latest BaseOS release: '$latest'" >&2; exit 1 ;;
+	esac
+fi
 CACHE="${IMAGE_CACHE:-$HOME/.cache/unslot-image}"
 RELEASE="https://github.com/pvaibhav/BaseOS/releases/download/v$BASEOS_VERSION"
 SECTOR=512
@@ -29,10 +37,17 @@ SECTOR=512
 [ -f "$TREE/System/slot" ] || { echo "$TREE has no System/slot" >&2; exit 1; }
 # FAT made every file executable; ext4 keeps the tree's modes, and Services/ports run these directly.
 for bin in services/syncthing services/tailscaled services/wireguard-go services/samba/bin/smbd \
-	services/samba/bin/smbpasswd bin/bash bin/zip bin/umount PortMaster/gptokeyb PortMaster/gptokeyb2 \
-	PortMaster/portmsg.aarch64 PortMaster/harbourmaster PortMaster/7zzs.aarch64 \
-	PortMaster/innoextract.aarch64 PortMaster/xdelta3 PortMaster/astcenc.aarch64 \
-	PortMaster/sdl_resolution.aarch64 PortMaster/runtimes/love_11.5/love.aarch64 pico8/bin/wget; do
+	services/samba/bin/smbpasswd bin/bash bin/zip bin/unzip bin/patch bin/zstd bin/unzstd bin/xz \
+	bin/make bin/patchelf bin/jq bin/lscpu bin/cabextract bin/mpg123 bin/oggdec bin/rsync bin/file \
+	bin/python3 bin/python bin/7z bin/7za bin/xdelta3 bin/umount \
+	libexec/jq libexec/lscpu libexec/cabextract libexec/mpg123 libexec/oggdec libexec/rsync libexec/file \
+	python3/bin/python3.10 \
+	PortMaster/gptokeyb PortMaster/gptokeyb2 PortMaster/gptokeyb.armhf PortMaster/gptokeyb2.armhf \
+	PortMaster/portmsg.aarch64 PortMaster/sdl2imgshow.aarch64 PortMaster/sdl2imgshow.armhf \
+	PortMaster/harbourmaster PortMaster/7zzs.aarch64 PortMaster/7zzs.armhf \
+	PortMaster/innoextract.aarch64 PortMaster/xdelta3 PortMaster/xdelta3.armhf \
+	PortMaster/astcenc.aarch64 PortMaster/sdl_resolution.aarch64 \
+	PortMaster/runtimes/love_11.5/love.aarch64 pico8/bin/wget; do
 	f="$TREE/System/$bin"
 	[ ! -e "$f" ] || [ -x "$f" ] || { echo "$f is not executable" >&2; exit 1; }
 done
@@ -54,7 +69,11 @@ trap 'rm -rf "$work"' EXIT HUP INT TERM
 zip="baseos-$TARGET-$BASEOS_VERSION.img.zip"
 curl -fsSL -o "$CACHE/SHA256SUMS-$BASEOS_VERSION" "$RELEASE/SHA256SUMS"
 [ -f "$CACHE/$zip" ] || curl -fsSL -o "$CACHE/$zip" "$RELEASE/$zip"
-(cd "$CACHE" && grep " $zip\$" "SHA256SUMS-$BASEOS_VERSION" | sha256sum -c - > /dev/null)
+# Listed bare, or from 1.5.2 under the model's folder, as rg35xxh/baseos-rg35xxh-1.5.4.img.zip.
+sum="$(awk -v z="$zip" '{ n = split($2, p, "/"); if (p[n] == z || p[n] == "*" z) print $1 }' \
+	"$CACHE/SHA256SUMS-$BASEOS_VERSION")"
+[ -n "$sum" ] || { echo "BaseOS $BASEOS_VERSION's SHA256SUMS has no $zip" >&2; exit 1; }
+echo "$sum  $CACHE/$zip" | sha256sum -c - > /dev/null
 unzip -q -o "$CACHE/$zip" -d "$work"
 img="$work/$(cd "$work" && ls ./*.img | head -n 1)"
 
@@ -90,7 +109,9 @@ fi
 # The rootfs: expand-storage grows p7's ext4 where BaseOS would format it.
 dd if="$img" of="$work/rootfs" bs=$SECTOR skip="$ROOT_START" count=$((ROOT_END - ROOT_START + 1)) status=none
 debugfs -R "dump /usr/sbin/expand-storage $work/expand-storage" "$work/rootfs" 2> /dev/null
-grep -q '^/usr/sbin/gptgrow "\$DISK"' "$work/expand-storage" &&
+# It grows p7 with gptgrow, bare before 1.5.4 and with its output kept from then, ahead of the
+# FAT32 the patch takes the place of.
+grep -q '/usr/sbin/gptgrow "\$DISK"' "$work/expand-storage" &&
 	grep -q '^# Fresh empty FAT32 across' "$work/expand-storage" ||
 	{ echo "BaseOS $BASEOS_VERSION's expand-storage has changed; check the patch" >&2; exit 1; }
 cat > "$work/expand-ext4" <<'EOF'
@@ -171,5 +192,6 @@ out="$(cd "$(dirname "$OUT")" && pwd)/$(basename "$OUT")"
 name="$(basename "$OUT" .zip)"
 mv "$img" "$work/$name"
 rm -f "$out"
-(cd "$work" && zip -q -9 "$out" "$name")
+# zip's default level: -9 takes more than twice as long for an image a quarter percent smaller.
+(cd "$work" && zip -q -6 "$out" "$name")
 echo "$OUT: BaseOS $BASEOS_VERSION for $TARGET with unslot $(cat "$TREE/System/version") on a ${data_mib} MiB BASEOS partition"

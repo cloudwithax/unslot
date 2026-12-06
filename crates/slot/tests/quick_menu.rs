@@ -303,6 +303,7 @@ fn up_and_down_move_the_bar_and_wrap_at_the_ends() {
         QuickRow::Game,
         QuickRow::Network,
         QuickRow::Online,
+        QuickRow::CartStudio,
         QuickRow::Playtime,
         QuickRow::Power,
         QuickRow::About,
@@ -687,13 +688,30 @@ fn a_on_about_opens_the_label_and_b_comes_back_to_the_menu() {
 }
 
 #[test]
-fn x_on_about_restarts() {
+fn x_on_about_flips_between_sticker_and_system_info() {
     let (_d, mut a, _) = on_carousel();
     open_at(&mut a, QuickRow::About);
     press(&mut a, Btn::A);
     assert!(!a.restarting(), "opening About restarted");
+    assert!(!a.about_flipped());
+    assert_eq!(a.about_flip_progress(), 0.0);
+
+    // First X flips to the reverse System Info side.
     press(&mut a, Btn::X);
-    assert!(a.restarting() && !a.powering_off());
+    assert!(!a.restarting(), "X on About should flip, not restart");
+    assert!(a.about_flipped());
+    a.update(0.18);
+    assert!(a.about_flip_progress() > 0.0 && a.about_flip_progress() < 1.0);
+    a.update(0.5);
+    assert_eq!(a.about_flip_progress(), 1.0);
+
+    // Second X flips smoothly back around to the front sticker.
+    press(&mut a, Btn::X);
+    assert!(!a.about_flipped());
+    a.update(0.18);
+    assert!(a.about_flip_progress() > 0.0 && a.about_flip_progress() < 1.0);
+    a.update(0.5);
+    assert_eq!(a.about_flip_progress(), 0.0);
 }
 
 #[test]
@@ -742,11 +760,11 @@ fn a_on_reload_shows_the_face_then_lets_slot_go() {
 }
 
 #[test]
-fn the_about_footer_puts_restart_on_the_right() {
+fn the_about_footer_puts_flip_on_the_right() {
     let (_d, mut a, _) = on_carousel();
     fake_faces(&mut a);
     open_at(&mut a, QuickRow::About);
-    assert!(!drawn(&frame(&a), 404), "Restart is on the menu");
+    assert!(!drawn(&frame(&a), 404), "Flip is on the menu");
     press(&mut a, Btn::A);
     let out = frame(&a);
     let (lx, ly, _) = legend_box(&out, 400);
@@ -756,7 +774,7 @@ fn the_about_footer_puts_restart_on_the_right() {
     let right = rx + rw - HINT_EDGE as f32;
     assert!(
         (right - OUT_W as f32).abs() < 1.0,
-        "Restart is not on the right: {right}"
+        "Flip is not on the right: {right}"
     );
 }
 

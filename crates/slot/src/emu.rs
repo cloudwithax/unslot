@@ -147,6 +147,7 @@ enum Cmd {
     Cheevos(Start),
     Softcore,
     PauseWait(Sender<u32>),
+    Cheats(Vec<(bool, String)>),
 }
 
 impl Cmd {
@@ -167,6 +168,7 @@ impl Cmd {
             Cmd::Cheevos(_) => 11,
             Cmd::Softcore => 12,
             Cmd::PauseWait(_) => 13,
+            Cmd::Cheats(_) => 14,
         }
     }
 }
@@ -214,9 +216,15 @@ struct Shared {
     driven: AtomicBool,
     locked: AtomicBool,
     present_ns: AtomicU64,
+    /// How many frames the core has run, for the FPS counter to count the rate from.
+    frames_run: AtomicU64,
+    /// The rate the core wants to run at, in thousandths of a frame a second.
+    core_fps_milli: AtomicU32,
     requested: AtomicBool,
     /// What the game's achievements have said, for the frontend to show.
     cheevos: Mutex<Vec<slot_cheevos::Notice>>,
+    /// Why the core failed, in words for the player.
+    failure: Mutex<Option<String>>,
     clock: Mutex<Clock>,
     clocked: Condvar,
 }
@@ -228,6 +236,13 @@ struct Clock {
 }
 
 impl Shared {
+    fn fail(&self, why: String) {
+        if let Ok(mut failure) = self.failure.lock() {
+            failure.get_or_insert(why);
+        }
+        self.state.store(CoreState::Failed as u8, Ordering::Release);
+    }
+
     fn beat(&self) {
         self.beat
             .store(crate::boot_time::ms() as u64, Ordering::Relaxed);
@@ -322,6 +337,8 @@ impl EmuHandle {
             linked: AtomicU64::new(0),
             peer_ended: AtomicBool::new(false),
             bios_mismatch: AtomicBool::new(false),
+            frames_run: AtomicU64::new(0),
+            core_fps_milli: AtomicU32::new(0),
             netplay_fail: AtomicU8::new(0),
             netplay_resyncs: AtomicU32::new(0),
             driven: AtomicBool::new(false),
@@ -329,6 +346,7 @@ impl EmuHandle {
             present_ns: AtomicU64::new(PRESENT.as_nanos() as u64),
             requested: AtomicBool::new(false),
             cheevos: Mutex::new(Vec::new()),
+            failure: Mutex::new(None),
             clock: Mutex::new(Clock::default()),
             clocked: Condvar::new(),
         });
@@ -345,9 +363,7 @@ impl EmuHandle {
             .spawn(move || worker.run(core, rom, ring, sav, resume, worker_link))
             .ok();
         if join.is_none() {
-            shared
-                .state
-                .store(CoreState::Failed as u8, Ordering::Release);
+            shared.fail("The emulator could not be started".into());
         }
         EmuHandle {
             frames,
@@ -377,6 +393,16 @@ impl EmuHandle {
 
     pub fn peer_ended(&self) -> bool {
         self.shared.peer_ended.load(Ordering::Relaxed)
+    }
+
+    /// How many frames the core has run so far.
+    pub fn frames_run(&self) -> u64 {
+        self.shared.frames_run.load(Ordering::Relaxed)
+    }
+
+    /// The frames a second the core is meant to run at, or 0 before it says.
+    pub fn core_fps(&self) -> f64 {
+        f64::from(self.shared.core_fps_milli.load(Ordering::Relaxed)) / 1000.0
     }
 
     pub fn bios_mismatch(&self) -> bool {
@@ -439,6 +465,12 @@ impl EmuHandle {
             &self.shared,
             Cmd::SetOption(key.to_owned(), value.to_owned()),
         );
+    }
+
+    /// Gives the core the game's cheats, each as whether it is on and its code, in place of
+    /// any it had.
+    pub fn set_cheats(&self, cheats: Vec<(bool, String)>) {
+        request(&self.cmds, &self.shared, Cmd::Cheats(cheats));
     }
 
     pub fn request_options(&self) -> Receiver<Vec<CoreOption>> {
@@ -624,6 +656,14 @@ impl EmuHandle {
         self.shared.rewind_fill.load(Ordering::Relaxed)
     }
 
+    /// Why the core failed, in words for the player, once it has.
+    pub fn failure(&self) -> Option<String> {
+        if self.shared.wedged() {
+            return Some("The core froze and stopped responding".into());
+        }
+        self.shared.failure.lock().ok().and_then(|f| f.clone())
+    }
+
     pub fn state(&self) -> CoreState {
         match self.shared.state.load(Ordering::Acquire) {
             0 => CoreState::Loading,
@@ -773,9 +813,16 @@ impl Worker {
             .is_some_and(|r| core.preload_resume(&self.for_core(r.clone())));
         if let Err(e) = core.load(&rom) {
             eprintln!("slot: {e}");
-            self.shared
-                .state
-                .store(CoreState::Failed as u8, Ordering::Release);
+            self.shared.fail(match e {
+                // A core host that died while loading fails the load with an io error.
+                _ if core.gone() => core
+                    .gone_reason()
+                    .unwrap_or_else(|| "The core crashed".into()),
+                slot_retro::CoreError::Io(e) => format!("The game file could not be read: {e}"),
+                _ => "The core refused this game. The file may be damaged, the wrong format, \
+                      or need a BIOS."
+                    .into(),
+            });
             return;
         }
         if let Some(sav) = sav {
@@ -821,6 +868,9 @@ impl Worker {
             hz => hz as f64,
         };
         let mut period = frame_period(av.fps);
+        self.shared
+            .core_fps_milli
+            .store((av.fps * 1000.0).round() as u32, Ordering::Relaxed);
         let mut resampler = Resampler::new(core_hz(av, period), device_hz);
         ring.clear_faults();
         self.shared.beat();
@@ -862,9 +912,10 @@ impl Worker {
             let _iter = ft::span(ev::EMU_ITER, iteration);
             if core.gone() {
                 eprintln!("slot: emu: the core is gone");
-                self.shared
-                    .state
-                    .store(CoreState::Failed as u8, Ordering::Release);
+                self.shared.fail(
+                    core.gone_reason()
+                        .unwrap_or_else(|| "The core crashed".into()),
+                );
                 break;
             }
             for cmd in self.cmds.try_iter() {
@@ -1297,6 +1348,9 @@ impl Worker {
                 let core_time = began.elapsed();
                 ft::counter(ev::EMU_CORE_NS, core_time.as_nanos() as i64);
                 ft::counter(ev::EMU_RAN, i64::from(ran));
+                self.shared
+                    .frames_run
+                    .fetch_add(u64::from(ran), Ordering::Relaxed);
                 ft::counter(ev::EMU_SPAN, i64::from(span));
                 if ahead == 0 {
                     ft::counter(
@@ -1365,6 +1419,9 @@ impl Worker {
                 if core.av_info() != av {
                     av = core.av_info();
                     period = frame_period(av.fps);
+                    self.shared
+                        .core_fps_milli
+                        .store((av.fps * 1000.0).round() as u32, Ordering::Relaxed);
                     resampler = Resampler::new(core_hz(av, period), device_hz);
                     level.reset();
                     last_audio = Instant::now();
@@ -1639,6 +1696,7 @@ impl Worker {
                 }
                 Err(e) => eprintln!("slot: refresh: {e}"),
             },
+            Cmd::Cheats(cheats) => core.set_cheats(&cheats),
             Cmd::Sav(reply) => {
                 let _ = reply.send(core.save_ram());
             }
@@ -2168,6 +2226,10 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(10));
         }
+        assert_eq!(
+            emu.failure().as_deref(),
+            Some("The core froze and stopped responding")
+        );
         let snapshot = emu.snapshot();
         let asked = Instant::now();
         assert_eq!(snapshot.state(), None);

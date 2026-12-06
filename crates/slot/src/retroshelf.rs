@@ -288,6 +288,8 @@ fn post(url: String, token: Option<&str>, body: Value) -> Req<'_> {
         json: Some(body.to_string()),
         to: None,
         file: None,
+        file_field: "saveFile",
+        extra_file: None,
     }
 }
 

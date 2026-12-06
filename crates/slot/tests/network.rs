@@ -870,9 +870,12 @@ fn the_cores_page_downloads_a_core_and_removes_it() {
     );
     let n = Core::ALL.iter().filter(|c| c.download_only()).count();
     until(&mut a, |a| list(a).status == format!("0 of {n} downloaded"));
+    assert_eq!(detail(&a, "armGBA"), "GBA");
     assert_eq!(detail(&a, "VBA Next"), "GBA");
     assert_eq!(action(&a), Some("Download".to_string()));
 
+    // Move onto manifest-backed VBA Next (past GitHub-sourced armGBA) for the offline SimCores test.
+    press(&mut a, Btn::Down);
     press(&mut a, Btn::A);
     until(&mut a, |a| detail(a, "VBA Next") == "Downloaded");
     let file = d.path().join(CORES_DIR).join(Core::VbaNext.file_name());
@@ -1027,6 +1030,26 @@ fn a_new_unslot_found_once_online_is_offered_on_the_shelf_and_select_opens_updat
         a.phase()
     );
     assert_eq!(a.sync_text(), None, "the offer stayed up once seen");
+}
+
+#[test]
+fn a_newer_baseos_found_once_online_is_fetched_without_asking() {
+    use slot::update::{SimUpdates, Stage};
+    let (d, mut a) = on_network_list();
+    join_cafe(&mut a);
+    until(&mut a, |a| {
+        a.updates_view().baseos.as_ref().map(|t| &t.stage)
+            == Some(&Stage::Ready(SimUpdates::BASEOS.into()))
+    });
+    let bosupd = format!(
+        "baseos-{}-{}.bosupd",
+        SimUpdates::TARGET,
+        SimUpdates::BASEOS.trim_start_matches('v')
+    );
+    assert!(
+        d.path().join(bosupd).exists(),
+        "the BaseOS update is not at the card's root"
+    );
 }
 
 /// Boots with a stale VBA Next on the card and Auto-Update Cores as given, then joins Wi-Fi.

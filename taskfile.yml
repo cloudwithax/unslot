@@ -391,10 +391,13 @@ tasks:
   portmaster:
     desc: >-
       Fetch what PortMaster's ports run on into vendor/portmaster: PortMaster's runtime, tools
-      and LÖVE from its pinned release, and Ubuntu 22.04's static bash, zip and the libraries
-      BaseOS lacks, noting where each came from in portmaster.manifest
+      and LÖVE from its pinned release, and Ubuntu 22.04's arm64 + armhf standard libraries,
+      Python 3.10 and CLI tools that BaseOS lacks, noting where each came from in
+      portmaster.manifest
     status:
       - test -f vendor/portmaster/portmaster.manifest
+      - test vendor/portmaster/portmaster.manifest -nt tools/portmaster/fetch.sh
+      - test vendor/portmaster/portmaster.manifest -nt tools/portmaster/packages.tsv
     cmds:
       - sh tools/portmaster/fetch.sh vendor/portmaster
 
@@ -691,13 +694,23 @@ tasks:
         fi
 
   build:device:
-    desc: Build for the H700, in an arm64 container unless this is already one
+    desc: >-
+      Build for the H700: natively on an aarch64 Linux machine, anywhere else cross-compiled
+      through zig (cargo install cargo-zigbuild, and pip install ziglang or put zig on the PATH)
     cmds:
-      - task: device:sh
-        vars:
-          CMD: >-
-            cargo build --profile device --target-dir target-device
+      - |
+        set -eu
+        if [ "$(uname -s)-$(uname -m)" = "Linux-aarch64" ]; then
+          cargo build --profile device --target-dir target-device \
             -p slot --no-default-features --features device
+        else
+          # Against bullseye's glibc, which the arm64 box builds against, in minutes instead of
+          # the box's emulated quarter hour.
+          cargo zigbuild --profile device --target aarch64-unknown-linux-gnu.2.31 \
+            --target-dir target-device -p slot --no-default-features --features device
+          mkdir -p target-device/device
+          cp -f target-device/aarch64-unknown-linux-gnu/device/slot target-device/device/slot
+        fi
       - tools/target-cap/target-cap.sh
       - file target-device/device/slot | grep -q aarch64
       - 'echo "built target-device/device/slot"'
@@ -784,12 +797,16 @@ tasks:
         set -eu
         # PortMaster's runtime and tools beside the control.txt and harbourmaster
         # card/System/PortMaster gave it, for ports from PortMaster, with the H700 SDL DraStic runs
-        # on, which they run on too, and the libraries BaseOS lacks; bash and zip for their
-        # scripts; and where each came from.
+        # on, which they run on too, and the arm64 + armhf libraries, Python 3.10 and CLI tools
+        # BaseOS lacks; and where each came from.
         cp -R vendor/portmaster/PortMaster/. "{{.OUT}}/System/PortMaster/"
-        mkdir -p "{{.OUT}}/System/PortMaster/libs.aarch64"
+        mkdir -p "{{.OUT}}/System/PortMaster/libs.aarch64" "{{.OUT}}/System/PortMaster/libs.armhf" \
+          "{{.OUT}}/System/bin" "{{.OUT}}/System/libexec" "{{.OUT}}/System/share" "{{.OUT}}/System/python3"
         cp vendor/drastic/libs/libSDL2-2.0.so.0 "{{.OUT}}/System/PortMaster/libs.aarch64/"
-        cp vendor/portmaster/bin/bash vendor/portmaster/bin/zip "{{.OUT}}/System/bin/"
+        cp -R vendor/portmaster/bin/. "{{.OUT}}/System/bin/"
+        cp -R vendor/portmaster/libexec/. "{{.OUT}}/System/libexec/"
+        cp -R vendor/portmaster/share/. "{{.OUT}}/System/share/"
+        cp -R vendor/portmaster/python3/. "{{.OUT}}/System/python3/"
         cp vendor/portmaster/licenses/* vendor/portmaster/portmaster.manifest "{{.OUT}}/System/licenses/"
       - |
         set -eu
@@ -884,6 +901,15 @@ tasks:
         set -eu
         v="$(cat "{{.OUT}}/System/version")"
         cargo run -q --release -p slot --no-default-features --example make_pak --           "{{.PACK}}" "$v" "unslot-$v.pak"
+
+  release:local:
+    desc: >-
+      Build release VERSION (vX.Y.Z) here, both cards and their signed packs, publish it to GitHub
+      as a draft and start the images workflow for its card images. See tools/release/local.sh
+    requires:
+      vars: [VERSION]
+    cmds:
+      - sh tools/release/local.sh {{.VERSION}}
 
   build:a133p:
     desc: >-
@@ -1037,9 +1063,12 @@ tasks:
       - adb push vendor/ppsspp/ppsspp.manifest '{{.SD}}/System/licenses/'
       - adb push vendor/ppsspp/LICENSE.TXT '{{.SD}}/System/licenses/ppsspp-LICENSE.txt'
       - adb push vendor/portmaster/PortMaster/. '{{.SD}}/System/PortMaster/'
-      - adb shell 'mkdir -p {{.SD}}/System/PortMaster/libs.aarch64 {{.SD}}/System/bin'
+      - adb shell 'mkdir -p {{.SD}}/System/PortMaster/libs.aarch64 {{.SD}}/System/PortMaster/libs.armhf {{.SD}}/System/bin {{.SD}}/System/libexec {{.SD}}/System/share {{.SD}}/System/python3'
       - adb push vendor/drastic/libs/libSDL2-2.0.so.0 '{{.SD}}/System/PortMaster/libs.aarch64/'
-      - adb push vendor/portmaster/bin/bash vendor/portmaster/bin/zip '{{.SD}}/System/bin/'
+      - adb push vendor/portmaster/bin/. '{{.SD}}/System/bin/'
+      - adb push vendor/portmaster/libexec/. '{{.SD}}/System/libexec/'
+      - adb push vendor/portmaster/share/. '{{.SD}}/System/share/'
+      - adb push vendor/portmaster/python3/. '{{.SD}}/System/python3/'
       - adb shell 'mkdir -p {{.SD}}/System/overlays {{.SD}}/System/Wallpapers {{.SD}}/System/Slots'
       - for d in vendor/overlays/*x*; do adb push "$d" '{{.SD}}/System/overlays/'; done
       - adb push vendor/overlays/overlays.meta '{{.SD}}/System/licenses/overlays.meta'

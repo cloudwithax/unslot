@@ -10,7 +10,7 @@
 //!   queue/<when>-<n>.txt         an unsent request: the time it was queued, its URL and body
 //!   unlocks/<user>.txt           achievements unlocked here, "id when" or "id when h" for hardcore
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::c_int;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -164,6 +164,7 @@ struct Locks {
     files: Mutex<()>,
     syncing: Mutex<()>,
     seq: AtomicU64,
+    refreshing: Mutex<HashSet<PathBuf>>,
 }
 
 // A game and the shelf's background sync must coordinate even with separate HTTP wrappers.
@@ -264,40 +265,7 @@ impl Offline {
 
     // A newly authenticated token must also reach awards saved before signing in again.
     fn refresh_token(&self, user: &str, token: &str) {
-        let _held = self.locks.files.lock().unwrap_or_else(|e| e.into_inner());
-        let token: String = token
-            .bytes()
-            .map(|b| match b {
-                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                    (b as char).to_string()
-                }
-                _ => format!("%{b:02X}"),
-            })
-            .collect();
-        for file in queued(&self.dir) {
-            let Ok(text) = std::fs::read_to_string(&file) else {
-                continue;
-            };
-            let mut lines = text.lines();
-            let (Some(at), Some(url), Some(body)) = (lines.next(), lines.next(), lines.next())
-            else {
-                continue;
-            };
-            let mut ps = params(body);
-            if !decode(param(&ps, "u").unwrap_or("")).eq_ignore_ascii_case(user) {
-                continue;
-            }
-            ps.retain(|(key, _)| key != "t");
-            ps.push(("t".into(), token.clone()));
-            let body = ps
-                .iter()
-                .map(|(k, v)| format!("{k}={v}"))
-                .collect::<Vec<_>>()
-                .join("&");
-            if let Err(e) = durable_write(&file, format!("{at}\n{url}\n{body}\n").as_bytes()) {
-                eprintln!("slot: cheevos: could not refresh queued credentials: {e}");
-            }
-        }
+        refresh_token_in(&self.dir, &self.locks, user, token);
     }
 
     fn cache_file(&self, r: &str, params: &[(String, String)]) -> PathBuf {
@@ -391,6 +359,83 @@ impl Offline {
         }
         data.to_string()
     }
+    fn read_cached(&self, r: &str, ps: &[(String, String)], user: &str) -> Option<Vec<u8>> {
+        let cached = std::fs::read_to_string(self.cache_file(r, ps))
+            .or_else(|e| {
+                if r != "startsession" {
+                    return Err(e);
+                }
+                let mut other = ps.to_vec();
+                let Some((_, mode)) = other.iter_mut().find(|(key, _)| key == "h") else {
+                    return Err(e);
+                };
+                *mode = match mode.as_str() {
+                    "0" => "1".into(),
+                    "1" => "0".into(),
+                    _ => return Err(e),
+                };
+                std::fs::read_to_string(self.cache_file(r, &other))
+            })
+            .ok()?;
+        let text = match r {
+            "startsession" => self.session(&cached, user),
+            _ => cached,
+        };
+        Some(text.into_bytes())
+    }
+
+    fn refresh_in_background(&self, request: &HttpRequest, r: String, path: PathBuf) {
+        {
+            let mut refreshing = self
+                .locks
+                .refreshing
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if !refreshing.insert(path.clone()) {
+                return;
+            }
+        }
+        let upstream = self.upstream.clone();
+        let dir = self.dir.clone();
+        let locks = self.locks.clone();
+        let req = HttpRequest {
+            url: request.url.clone(),
+            post: request.post.clone(),
+            content_type: request.content_type.clone(),
+        };
+        let target = path.clone();
+        let spawned = std::thread::Builder::new()
+            .name("slot-ra-refresh".into())
+            .spawn(move || {
+                if let Ok((200, got)) = upstream.send(&req) {
+                    if succeeded(&got) {
+                        if r == "login2" {
+                            if let Ok(data) = serde_json::from_slice::<serde_json::Value>(&got) {
+                                if let (Some(user), Some(token)) =
+                                    (data["User"].as_str(), data["Token"].as_str())
+                                {
+                                    refresh_token_in(&dir, &locks, user, token);
+                                }
+                            }
+                        }
+                        let _held = locks.files.lock().unwrap_or_else(|e| e.into_inner());
+                        let _ = durable_write(&target, &got);
+                    }
+                }
+                locks
+                    .refreshing
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&target);
+            });
+        if spawned.is_err() {
+            self.locks
+                .refreshing
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&path);
+        }
+    }
 }
 
 impl Http for Offline {
@@ -430,6 +475,15 @@ impl Http for Offline {
 
         // A sign-in with a password is never answered from the card.
         let cacheable = CACHED.contains(&r.as_str()) && param(&ps, "p").is_none();
+        // Serve cached reads immediately (stale-while-revalidate) so loading a game never
+        // blocks waiting on sequential RetroAchievements round-trips.
+        if cacheable {
+            if let Some(bytes) = self.read_cached(&r, &ps, &user) {
+                let path = self.cache_file(&r, &ps);
+                self.refresh_in_background(request, r, path);
+                return Ok((200, bytes));
+            }
+        }
         let reply = self.upstream.send(request);
         if reached(&reply) {
             if let Ok((200, got)) = &reply {
@@ -454,34 +508,51 @@ impl Http for Offline {
             return reply;
         }
         if cacheable {
-            let cached = std::fs::read_to_string(self.cache_file(&r, &ps)).or_else(|e| {
-                if r != "startsession" {
-                    return Err(e);
-                }
-                let mut other = ps.clone();
-                let Some((_, mode)) = other.iter_mut().find(|(key, _)| key == "h") else {
-                    return Err(e);
-                };
-                *mode = match mode.as_str() {
-                    "0" => "1".into(),
-                    "1" => "0".into(),
-                    _ => return Err(e),
-                };
-                std::fs::read_to_string(self.cache_file(&r, &other))
-            });
-            if let Ok(cached) = cached {
+            if let Some(bytes) = self.read_cached(&r, &ps, &user) {
                 eprintln!("slot: cheevos: offline, {r} from the card");
-                let text = match r.as_str() {
-                    "startsession" => self.session(&cached, &user),
-                    _ => cached,
-                };
-                return Ok((200, text.into_bytes()));
+                return Ok((200, bytes));
             }
         }
         if r == "ping" {
             return Ok((200, br#"{"Success":true}"#.to_vec()));
         }
         reply
+    }
+}
+
+fn refresh_token_in(dir: &Path, locks: &Locks, user: &str, token: &str) {
+    let _held = locks.files.lock().unwrap_or_else(|e| e.into_inner());
+    let token: String = token
+        .bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect();
+    for file in queued(dir) {
+        let Ok(text) = std::fs::read_to_string(&file) else {
+            continue;
+        };
+        let mut lines = text.lines();
+        let (Some(at), Some(url), Some(body)) = (lines.next(), lines.next(), lines.next()) else {
+            continue;
+        };
+        let mut ps = params(body);
+        if !decode(param(&ps, "u").unwrap_or("")).eq_ignore_ascii_case(user) {
+            continue;
+        }
+        ps.retain(|(key, _)| key != "t");
+        ps.push(("t".into(), token.clone()));
+        let body = ps
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect::<Vec<_>>()
+            .join("&");
+        if let Err(e) = durable_write(&file, format!("{at}\n{url}\n{body}\n").as_bytes()) {
+            eprintln!("slot: cheevos: could not refresh queued credentials: {e}");
+        }
     }
 }
 

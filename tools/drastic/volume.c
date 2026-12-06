@@ -52,14 +52,14 @@ void SDL_Delay(Uint32 ms) {
 		real(ms);
 }
 
-static SDL_JoystickID pad_id;
+static SDL_JoystickID pad_id = -1;
 
 SDL_Joystick *SDL_JoystickOpen(int index) {
 	static SDL_Joystick *(*real)(int);
 	if (!real)
 		real = dlsym(RTLD_NEXT, "SDL_JoystickOpen");
 	SDL_Joystick *j = real(index);
-	if (j)
+	if (j && pad_id < 0)
 		pad_id = SDL_JoystickInstanceID(j);
 	return j;
 }

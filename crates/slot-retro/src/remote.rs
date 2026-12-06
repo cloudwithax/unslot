@@ -39,6 +39,7 @@ const SAVE_RAM: u8 = 6;
 const LOAD_SAVE_RAM: u8 = 7;
 const OPTIONS: u8 = 8;
 const SIDECAR: u8 = 9;
+const CHEATS: u8 = 10;
 
 /// Sent by the host once its core is open, before anything else.
 const READY: u8 = 0x5a;
@@ -471,6 +472,15 @@ fn answer(
             Ok(list.0)
         }
         SIDECAR => Ok(side.call(core, i.bytes()?)),
+        CHEATS => {
+            let mut cheats = Vec::new();
+            for _ in 0..i.u32()? {
+                let on = i.u8()? == 1;
+                cheats.push((on, i.str()?.to_string()));
+            }
+            core.set_cheats(&cheats);
+            Ok(Vec::new())
+        }
         t => {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -557,11 +567,13 @@ fn put_picture(core: &mut dyn RetroCore, out: &mut Out, video: bool, shm: Option
 
 /// A core running in a host process, through the socket to it.
 pub struct RemoteCore {
-    child: Child,
+    child: RefCell<Child>,
     stream: RefCell<UnixStream>,
     buf: RefCell<Vec<u8>>,
     /// Set once the host is gone, so that is said once and nothing more is asked of it.
     dead: RefCell<bool>,
+    /// How the host ended, in words for the player, once it has.
+    death: RefCell<Option<String>>,
     sticks: Vec<(u8, Sticks)>,
     skip: bool,
     video: Vec<u8>,
@@ -616,10 +628,11 @@ impl RemoteCore {
             }
         };
         Ok(RemoteCore {
-            child,
+            child: RefCell::new(child),
             stream: RefCell::new(stream),
             buf: RefCell::new(Vec::new()),
             dead: RefCell::new(false),
+            death: RefCell::new(None),
             sticks: Vec::new(),
             skip: false,
             video: Vec::new(),
@@ -660,8 +673,10 @@ impl RemoteCore {
         match f(&mut self.stream.borrow_mut()) {
             Ok(()) => true,
             Err(e) => {
-                eprintln!("slot: core host gone: {e}");
+                let (status, why) = death(&mut self.child.borrow_mut());
+                eprintln!("slot: core host gone: {e}, it ended with {status}");
                 *self.dead.borrow_mut() = true;
+                *self.death.borrow_mut() = Some(why);
                 false
             }
         }
@@ -831,6 +846,15 @@ impl RetroCore for RemoteCore {
         );
     }
 
+    fn set_cheats(&mut self, cheats: &[(bool, String)]) {
+        let mut msg = Out::default();
+        msg.u8(CHEATS).u32(cheats.len() as u32);
+        for (on, code) in cheats {
+            msg.u8(u8::from(*on)).bytes(code.as_bytes());
+        }
+        let _ = self.call_mut(&msg);
+    }
+
     fn sidecar(&mut self, msg: &[u8]) -> Option<Vec<u8>> {
         self.call_mut(Out::default().u8(SIDECAR).bytes(msg)).ok()
     }
@@ -984,6 +1008,47 @@ impl RetroCore for RemoteCore {
     fn gone(&self) -> bool {
         *self.dead.borrow()
     }
+
+    fn gone_reason(&self) -> Option<String> {
+        self.death.borrow().clone()
+    }
+}
+
+/// How the host `child` ended, as its status for the log and in words for the player, waiting
+/// a second for it to.
+fn death(child: &mut Child) -> (String, String) {
+    use std::os::unix::process::ExitStatusExt;
+    let until = Instant::now() + Duration::from_secs(1);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let why = match status.signal() {
+                    // Nothing in slot kills a host it still talks to: the kernel did, for memory.
+                    Some(9) => "The system ran out of memory and stopped the core".to_string(),
+                    Some(sig) => format!("The core crashed ({})", signal_name(sig)),
+                    None => format!(
+                        "The core quit unexpectedly (exit code {})",
+                        status.code().unwrap_or(-1)
+                    ),
+                };
+                return (status.to_string(), why);
+            }
+            Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(10)),
+            Ok(None) => return ("no status yet".into(), "The core stopped answering".into()),
+            Err(e) => return (format!("an unknown status: {e}"), "The core crashed".into()),
+        }
+    }
+}
+
+fn signal_name(sig: i32) -> String {
+    match sig {
+        4 => "illegal instruction".into(),
+        6 => "aborted".into(),
+        7 => "bus error".into(),
+        8 => "arithmetic error".into(),
+        11 => "segmentation fault".into(),
+        _ => format!("signal {sig}"),
+    }
 }
 
 impl Drop for RemoteCore {
@@ -993,13 +1058,13 @@ impl Drop for RemoteCore {
         let _ = self.stream.borrow().shutdown(std::net::Shutdown::Both);
         let until = Instant::now() + Duration::from_secs(1);
         while Instant::now() < until {
-            if !matches!(self.child.try_wait(), Ok(None)) {
+            if !matches!(self.child.get_mut().try_wait(), Ok(None)) {
                 return;
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        let _ = self.child.get_mut().kill();
+        let _ = self.child.get_mut().wait();
     }
 }
 
@@ -1215,5 +1280,30 @@ mod tests {
         assert!(remote.serialize().is_err());
         assert!(remote.save_ram().is_none());
         assert!(remote.gone(), "the host went without the core saying so");
+        assert_eq!(
+            remote.gone_reason().as_deref(),
+            Some("The core quit unexpectedly (exit code 0)")
+        );
+    }
+
+    #[test]
+    fn a_core_host_killed_is_said_to_have_run_out_of_memory() {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let child = std::process::Command::new("sh")
+            .args(["-c", "kill -9 $$"])
+            .spawn()
+            .unwrap();
+        let host = std::thread::spawn(move || {
+            let mut theirs = theirs;
+            theirs.write_all(&[READY]).unwrap();
+        });
+        let mut remote = RemoteCore::new(child, ours).unwrap();
+        host.join().unwrap();
+        remote.run_frame(ButtonMask::default());
+        assert!(remote.gone());
+        assert_eq!(
+            remote.gone_reason().as_deref(),
+            Some("The system ran out of memory and stopped the core")
+        );
     }
 }

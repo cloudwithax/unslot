@@ -100,7 +100,9 @@ fn screen_shows_the_palette_only_when_palettes_are_live() {
             QuickRow::Bezel,
             QuickRow::Scale,
             QuickRow::Stretch,
+            QuickRow::SaveBackups,
             QuickRow::Disc,
+            QuickRow::Cheats,
             QuickRow::PlayCast
         ]
     );
@@ -112,7 +114,9 @@ fn screen_shows_the_palette_only_when_palettes_are_live() {
             QuickRow::Bezel,
             QuickRow::Scale,
             QuickRow::Stretch,
+            QuickRow::SaveBackups,
             QuickRow::Disc,
+            QuickRow::Cheats,
             QuickRow::PlayCast
         ]
     );

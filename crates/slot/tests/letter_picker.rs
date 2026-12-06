@@ -146,7 +146,6 @@ fn nothing_else_reaches_the_shelf_under_them() {
         a.apply_at(Action::GbaUp(b), at + 105 + i as u64 * 10);
         assert!(matches!(a.phase(), Phase::Shelf), "{b:?}: {:?}", a.phase());
         assert!(open(&a), "{b:?} closed the letters");
-        assert_eq!(a.core_picker(), None, "{b:?} opened the core picker");
     }
     assert_eq!(a.selected_stem(), Some("Banjo"));
 }

@@ -3,9 +3,11 @@ mod atomic;
 pub mod cart_shell;
 mod config;
 mod core;
+mod custom_core;
 pub mod gb;
 mod gb_palette;
 mod gba;
+mod hidden;
 pub mod ini;
 mod kiosk;
 mod platform;
@@ -22,8 +24,15 @@ pub use core::{
     write_game_core, write_selected_core, write_system_core, Core, CORES_DIR, PICO8_DIR,
     SELECTED_CORE_FILE, SYSTEM_CORE_FILE,
 };
+pub use custom_core::{
+    all_cores_for_platform, core_choice_for_platform, core_choice_for_system,
+    custom_cores_for_platform, read_custom_cores, remove_custom_core, upsert_custom_core,
+    write_custom_cores, write_game_core_id, write_system_core_id, CoreChoice, CustomCore,
+    CUSTOM_CORES_FILE,
+};
 pub use gb_palette::GbPalette;
 pub use gba::{code, header_clean, title, title_code};
+pub use hidden::{hidden_key, HiddenGames, HIDDEN_FILE};
 pub use kiosk::{
     read_esrb_map, read_kiosk_config, read_manual_esrb_map, write_kiosk_config, write_manual_esrb,
     write_scraped_esrb, Esrb, EsrbCap, GameRule, KioskAuth, KioskConfig, ESRB_FILE,

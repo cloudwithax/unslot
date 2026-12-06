@@ -141,8 +141,13 @@ pub struct Req<'a> {
     pub json: Option<String>,
     /// Where to write what comes back, in place of answering it.
     pub to: Option<&'a Path>,
-    /// A file sent as the form's `saveFile`, under the name given, in place of `json`.
+    /// A file sent as a multipart form field (`file_field`, default `saveFile`), under the name
+    /// given, in place of `json`.
     pub file: Option<(&'a Path, &'a str)>,
+    /// Multipart form field name for `file` (`saveFile` for saves, `stateFile` for states).
+    pub file_field: &'a str,
+    /// Optional second multipart form file (`(field_name, path, filename)`), e.g. `screenshotFile`.
+    pub extra_file: Option<(&'a str, &'a Path, &'a str)>,
 }
 
 impl<'a> Req<'a> {
@@ -154,6 +159,8 @@ impl<'a> Req<'a> {
             json: None,
             to: None,
             file: None,
+            file_field: "saveFile",
+            extra_file: None,
         }
     }
 
@@ -165,6 +172,8 @@ impl<'a> Req<'a> {
             json: Some(json.to_string()),
             to: None,
             file: None,
+            file_field: "saveFile",
+            extra_file: None,
         }
     }
 
@@ -216,11 +225,20 @@ impl Http for Curl {
         if let Some((path, name)) = req.file {
             // curl's own quoting, inside the config's: a name may hold a `;`.
             let field = format!(
-                "saveFile=@\"{}\";filename=\"{}\"",
+                "{}=@\"{}\";filename=\"{}\"",
+                req.file_field,
                 path.to_string_lossy().replace('"', ""),
                 name.replace('"', "'")
             );
             config += &format!("form = {}\n", quoted(&field));
+            if let Some((extra_field, extra_path, extra_name)) = req.extra_file {
+                let extra = format!(
+                    "{extra_field}=@\"{}\";filename=\"{}\"",
+                    extra_path.to_string_lossy().replace('"', ""),
+                    extra_name.replace('"', "'")
+                );
+                config += &format!("form = {}\n", quoted(&extra));
+            }
         } else if let Some(json) = &req.json {
             config += "header = \"Content-Type: application/json\"\n";
             config += &format!("data-binary = {}\n", quoted(json));
@@ -307,6 +325,7 @@ impl Http for SimRomm {
             "/api/devices/sim-device" => serde_json::json!({}),
             "/api/sync/negotiate" => serde_json::json!({ "session_id": 1, "operations": [] }),
             "/api/sync/sessions/1/complete" => serde_json::json!({}),
+            "/api/states" => serde_json::json!([]),
             p if p.starts_with("/api/roms/1/content/") => {
                 if let Some(to) = req.to {
                     std::fs::write(to, [0u8; 8]).map_err(|e| e.to_string())?;
@@ -1125,7 +1144,302 @@ pub fn sync_saves(http: &mut dyn Http, conf: &Conf, root: &Path) -> Result<Synce
             eprintln!("slot: romm: sync: {e}");
         }
     }
+    sync_states(http, conf, root, &kept, &mut synced);
     Ok(synced)
+}
+
+#[derive(Clone, Debug)]
+struct RemoteState {
+    id: u64,
+    rom_id: u64,
+    file_name: String,
+    emulator: Option<String>,
+    core: Option<String>,
+    content_hash: Option<String>,
+    updated_at: i64,
+    missing_from_fs: bool,
+    screenshot_id: Option<u64>,
+}
+
+impl RemoteState {
+    fn matches_core(&self, core: &str) -> bool {
+        match (self.core.as_deref(), self.emulator.as_deref()) {
+            (Some(c), _) => c == core,
+            (None, Some(e)) => e == core,
+            (None, None) => false,
+        }
+    }
+}
+
+/// Syncs save states (`resume.state` and manual Polaroid `<stamp>.state` + `.png` thumbnails)
+/// with RomM's `/api/states` endpoints, strictly scoped per `(rom_id, core)`.
+fn sync_states(http: &mut dyn Http, conf: &Conf, root: &Path, kept: &[Kept], synced: &mut Synced) {
+    if kept.is_empty() {
+        return;
+    }
+    let mut remote: Vec<RemoteState> = Vec::new();
+    for chunk in kept.chunks(100) {
+        let qs: Vec<String> = chunk
+            .iter()
+            .map(|k| format!("rom_ids={}", k.rom_id))
+            .collect();
+        let url = format!("{}/api/states?{}", conf.server, qs.join("&"));
+        let Ok((code, body)) = http.send(&Req::get(url, &conf.token)) else {
+            return;
+        };
+        if code == 404 || code == 405 {
+            // Older RomM server without `/api/states` listing: keep SRAM sync clean.
+            return;
+        }
+        if !(200..=299).contains(&code) {
+            eprintln!("slot: romm: states: server answered {code}");
+            return;
+        }
+        let Ok(Value::Array(items)) = serde_json::from_slice::<Value>(&body) else {
+            return;
+        };
+        for item in items {
+            let (Some(id), Some(rom_id), Some(file_name)) = (
+                item["id"].as_u64(),
+                item["rom_id"].as_u64(),
+                item["file_name"].as_str(),
+            ) else {
+                continue;
+            };
+            remote.push(RemoteState {
+                id,
+                rom_id,
+                file_name: file_name.to_string(),
+                emulator: item["emulator"].as_str().map(str::to_string),
+                core: item["core"].as_str().map(str::to_string),
+                content_hash: item["content_hash"].as_str().map(str::to_ascii_lowercase),
+                updated_at: item["updated_at"]
+                    .as_str()
+                    .and_then(parse_rfc3339)
+                    .unwrap_or(0),
+                missing_from_fs: item["missing_from_fs"].as_bool().unwrap_or(false),
+                screenshot_id: item["screenshot"]["id"].as_u64(),
+            });
+        }
+    }
+
+    for k in kept {
+        let core_name = k.core.as_str();
+        let state_dir = root
+            .join("States")
+            .join(k.cart.platform.dir_name())
+            .join(core_name)
+            .join(&k.cart.stem);
+
+        struct LocalState {
+            fname: String,
+            path: PathBuf,
+            shot: Option<PathBuf>,
+            hash: String,
+            at: i64,
+        }
+
+        // Gather local states (resume.state + manual <stamp>.state, skipping refused resumes).
+        let mut local: Vec<LocalState> = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(&state_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !path.is_file() {
+                    continue;
+                }
+                let Some(fname) = path.file_name().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                if !fname.ends_with(".state") || fname.starts_with("resume-refused-") {
+                    continue;
+                }
+                let Ok(bytes) = std::fs::read(&path) else {
+                    continue;
+                };
+                if bytes.is_empty() {
+                    continue;
+                }
+                let at = std::fs::metadata(&path)
+                    .ok()
+                    .and_then(|m| m.modified().ok())
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map_or(0, |d| d.as_secs() as i64);
+                let shot = (fname != "resume.state")
+                    .then(|| path.with_extension("png"))
+                    .filter(|p| p.is_file());
+                let hash = md5_hex(&bytes);
+                local.push(LocalState {
+                    fname: fname.to_string(),
+                    path,
+                    shot,
+                    hash,
+                    at,
+                });
+            }
+        }
+
+        let matching_remote: Vec<&RemoteState> = remote
+            .iter()
+            .filter(|s| s.rom_id == k.rom_id && !s.missing_from_fs && s.matches_core(core_name))
+            .collect();
+
+        // 1. Reconcile local states against remote states.
+        for loc in &local {
+            let pair = matching_remote
+                .iter()
+                .copied()
+                .find(|s| s.file_name == loc.fname);
+            match pair {
+                Some(rem) if rem.content_hash.as_deref() == Some(loc.hash.as_str()) => {}
+                Some(rem) if rem.updated_at > loc.at => {
+                    match fetch_state(http, conf, &state_dir, rem) {
+                        Ok(()) => synced.fetched += 1,
+                        Err(e) => {
+                            eprintln!("slot: romm: state {} ({}): {e}", k.cart.stem, loc.fname);
+                            synced.failed += 1;
+                        }
+                    }
+                }
+                Some(rem) => match update_state(
+                    http,
+                    conf,
+                    rem.id,
+                    &loc.path,
+                    &loc.fname,
+                    loc.shot.as_deref(),
+                ) {
+                    Ok(()) => synced.sent += 1,
+                    Err(e) => {
+                        eprintln!("slot: romm: state {} ({}): {e}", k.cart.stem, loc.fname);
+                        synced.failed += 1;
+                    }
+                },
+                None => {
+                    match upload_state(http, conf, k, &loc.path, &loc.fname, loc.shot.as_deref()) {
+                        Ok(()) => synced.sent += 1,
+                        Err(e) => {
+                            eprintln!("slot: romm: state {} ({}): {e}", k.cart.stem, loc.fname);
+                            synced.failed += 1;
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Download remote states missing locally (for the same core).
+        for rem in matching_remote {
+            if !rem.file_name.ends_with(".state") || rem.file_name.starts_with("resume-refused-") {
+                continue;
+            }
+            if local.iter().any(|loc| loc.fname == rem.file_name) {
+                continue;
+            }
+            match fetch_state(http, conf, &state_dir, rem) {
+                Ok(()) => synced.fetched += 1,
+                Err(e) => {
+                    eprintln!("slot: romm: state {} ({}): {e}", k.cart.stem, rem.file_name);
+                    synced.failed += 1;
+                }
+            }
+        }
+    }
+}
+
+fn upload_state(
+    http: &mut dyn Http,
+    conf: &Conf,
+    k: &Kept,
+    path: &Path,
+    file_name: &str,
+    shot: Option<&Path>,
+) -> Result<(), String> {
+    let core = escape(k.core.as_str());
+    let mut url = format!(
+        "{}/api/states?rom_id={}&emulator={core}&core={core}",
+        conf.server, k.rom_id
+    );
+    if !conf.device.is_empty() {
+        url += &format!("&device_id={}", escape(&conf.device));
+    }
+    let shot_name = shot
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str())
+        .map(str::to_string);
+    let extra = shot
+        .zip(shot_name.as_deref())
+        .map(|(p, n)| ("screenshotFile", p, n));
+    let req = Req {
+        method: "POST",
+        json: None,
+        file: Some((path, file_name)),
+        file_field: "stateFile",
+        extra_file: extra,
+        ..Req::get(url, &conf.token)
+    };
+    json(http, &req).map(|_| ())
+}
+
+fn update_state(
+    http: &mut dyn Http,
+    conf: &Conf,
+    state_id: u64,
+    path: &Path,
+    file_name: &str,
+    shot: Option<&Path>,
+) -> Result<(), String> {
+    let mut url = format!("{}/api/states/{state_id}", conf.server);
+    if !conf.device.is_empty() {
+        url += &format!("?device_id={}", escape(&conf.device));
+    }
+    let shot_name = shot
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str())
+        .map(str::to_string);
+    let extra = shot
+        .zip(shot_name.as_deref())
+        .map(|(p, n)| ("screenshotFile", p, n));
+    let req = Req {
+        method: "PUT",
+        json: None,
+        file: Some((path, file_name)),
+        file_field: "stateFile",
+        extra_file: extra,
+        ..Req::get(url, &conf.token)
+    };
+    json(http, &req).map(|_| ())
+}
+
+fn fetch_state(
+    http: &mut dyn Http,
+    conf: &Conf,
+    state_dir: &Path,
+    rem: &RemoteState,
+) -> Result<(), String> {
+    // Reject path traversal in remote file names.
+    if rem.file_name.contains('/') || rem.file_name.contains('\\') || rem.file_name.contains("..") {
+        return Err("invalid remote state file name".into());
+    }
+    let url = format!("{}/api/states/{}/content", conf.server, rem.id);
+    let (code, bytes) = http.send(&Req::get(url, &conf.token))?;
+    match code {
+        200..=299 if !bytes.is_empty() => {}
+        200..=299 => return Err("RomM's state is empty".into()),
+        code => return Err(format!("RomM answered {code}")),
+    }
+    std::fs::create_dir_all(state_dir).map_err(|e| e.to_string())?;
+    let dest = state_dir.join(&rem.file_name);
+    slot_store::atomic_write(&dest, &bytes).map_err(|e| e.to_string())?;
+    if rem.file_name != "resume.state" {
+        if let Some(shot_id) = rem.screenshot_id {
+            let shot_url = format!("{}/api/screenshots/{shot_id}/content", conf.server);
+            if let Ok((200..=299, png)) = http.send(&Req::get(shot_url, &conf.token)) {
+                if !png.is_empty() {
+                    let _ = slot_store::atomic_write(&dest.with_extension("png"), &png);
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Sends a game's save to RomM, into `slot`, or kept out of the way without one.

@@ -54,14 +54,26 @@ pub fn bios_dir(root: &Path) -> PathBuf {
 /// of `a|b` is met by either; a name starting `@` is looked for in the system's own Games folder,
 /// where FinalBurn Neo also looks for neogeo.zip, rather than in BIOS.
 pub fn missing_bios(root: &Path, platform: Platform) -> Option<&'static str> {
+    platform
+        .spec()
+        .bios
+        .iter()
+        .copied()
+        .find(|entry| bios_file(root, platform, entry).is_none())
+}
+
+/// The file on the card that meets one of a platform's BIOS entries, by the same rules as
+/// `missing_bios`: the first of its `a|b` names that is there.
+pub fn bios_file(root: &Path, platform: Platform, entry: &str) -> Option<PathBuf> {
     let bios = bios_dir(root);
     let games = root.join("Games").join(platform.dir_name());
-    platform.spec().bios.iter().copied().find(|entry| {
-        !entry.split('|').any(|name| match name.strip_prefix('@') {
-            Some(name) => games.join(name).is_file(),
-            None => bios.join(name).is_file(),
+    entry
+        .split('|')
+        .map(|name| match name.strip_prefix('@') {
+            Some(name) => games.join(name),
+            None => bios.join(name),
         })
-    })
+        .find(|path| path.is_file())
 }
 
 const BIOS_FILE: &str = "gba_bios.bin";

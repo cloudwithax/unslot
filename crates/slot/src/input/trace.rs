@@ -1,5 +1,7 @@
 use std::path::{Path, PathBuf};
 
+use slot_input::Btn;
+
 use super::evdev::{
     code_to_btn, device_name, pick_devices, Ev, ABS_HAT0X, ABS_HAT0Y, EV_ABS, EV_KEY, EV_SW, SW_LID,
 };
@@ -43,10 +45,19 @@ pub fn survey(dev: &Path, sys: &Path) -> Vec<String> {
                     .map(|s| s.trim().to_string())
                     .unwrap_or_else(|_| "-".to_string())
             };
+            let id = |which: &str| {
+                std::fs::read_to_string(sys.join(&*file).join("device/id").join(which))
+                    .map(|s| s.trim().to_string())
+                    .unwrap_or_else(|_| "-".to_string())
+            };
             format!(
-                "{file} {state} name={:?} key=[{}] sw=[{}]",
+                "{file} {state} name={:?} bus={} id={}:{} key=[{}] abs=[{}] sw=[{}]",
                 device_name(sys, node),
+                id("bustype"),
+                id("vendor"),
+                id("product"),
                 cap("key"),
+                cap("abs"),
                 cap("sw")
             )
         })
@@ -54,11 +65,17 @@ pub fn survey(dev: &Path, sys: &Path) -> Vec<String> {
 }
 
 pub fn event_line(node: &str, ms: u128, ev: Ev) -> String {
+    let mapped = (ev.kind == EV_KEY).then(|| code_to_btn(ev.code)).flatten();
+    event_line_mapped(node, ms, ev, mapped)
+}
+
+pub fn event_line_mapped(node: &str, ms: u128, ev: Ev, mapped: Option<Btn>) -> String {
     let btn = match ev.kind {
-        EV_KEY => code_to_btn(ev.code).map_or_else(|| "unmapped".to_string(), |b| format!("{b:?}")),
+        EV_KEY => mapped.map_or_else(|| "unmapped".to_string(), |b| format!("{b:?}")),
         EV_SW if ev.code == SW_LID => "Lid".to_string(),
         EV_ABS if ev.code == ABS_HAT0X => "hat0x".to_string(),
         EV_ABS if ev.code == ABS_HAT0Y => "hat0y".to_string(),
+        EV_ABS => format!("abs({:#x})", ev.code),
         _ => "ignored".to_string(),
     };
     format!(

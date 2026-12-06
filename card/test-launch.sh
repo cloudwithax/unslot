@@ -128,13 +128,17 @@ launch
 setup
 mkdir -p "$TMP/card/Ports/game" "$TMP/card/System/PortMaster" "$TMP/card/System/bin"
 printf '#!/bin/sh\necho tool\n' > "$TMP/card/System/bin/unslot-tool"
-chmod +x "$TMP/card/System/bin/unslot-tool"
+printf '#!/bin/sh\necho py\n' > "$TMP/card/System/bin/python3"
+printf '#!/bin/sh\necho py\n' > "$TMP/card/System/bin/python"
+chmod +x "$TMP/card/System/bin/unslot-tool" "$TMP/card/System/bin/python3" "$TMP/card/System/bin/python"
 printf '#!/bin/bash\nunslot-tool > game/ran\n' > "$TMP/card/Ports/Game.sh"
 printf '%s' "$TMP/card/Ports/Game.sh" > "$TMP/card/.unslot-port"
 launch
 [ "$(readlink "$TMP/fs/opt/tools/PortMaster")" = "$TMP/card/System/PortMaster" ] || fail "PortMaster was not linked where ports look"
 [ "$(readlink "$TMP/fs/roms/ports")" = "$TMP/card/Ports" ] || fail "Ports was not linked at /roms/ports"
 [ "$(readlink "$TMP/fs/bin/bash")" = "$TMP/card/System/bin/bash" ] || fail "bash was not linked"
+[ "$(readlink "$TMP/fs/usr/bin/python3")" = "$TMP/card/System/bin/python3" ] || fail "python3 was not linked"
+[ "$(readlink "$TMP/fs/usr/bin/python")" = "$TMP/card/System/bin/python" ] || fail "python was not linked"
 [ "$(readlink "$TMP/fs/dev/fd")" = /proc/self/fd ] || fail "/dev/fd was not linked for bash's >(...)"
 [ "$(readlink "$TMP/fs/dev/stderr")" = /proc/self/fd/2 ] || fail "/dev/stderr was not linked"
 [ "$(cat "$TMP/card/Ports/game/ran")" = tool ] || fail "System/bin was not on the port's PATH"
@@ -177,6 +181,31 @@ printf '%s' "$TMP/card/Ports/Certs.sh" > "$TMP/card/.unslot-port"
 (unset SSL_CERT_FILE CURL_CA_BUNDLE; launch)
 [ "$(cat "$TMP/card/Ports/certs")" = ":" ] ||
 	fail "the card's CA bundle overrode the firmware's own: $(cat "$TMP/card/Ports/certs")"
+
+# Root's SSH keys outlive a BaseOS update's fresh /root, kept on /data beside the host keys.
+setup
+mkdir -p "$TMP/fs/data/dropbear"
+echo "ssh-ed25519 AAAA kept" > "$TMP/fs/data/dropbear/authorized_keys"
+launch
+keys="$TMP/fs/root/.ssh/authorized_keys"
+[ -L "$keys" ] || fail "an updated /root was not pointed at the kept keys"
+[ "$(cat "$keys")" = "ssh-ed25519 AAAA kept" ] || fail "the kept keys did not come back"
+echo "ssh-ed25519 BBBB added" >> "$keys"
+grep -q BBBB "$TMP/fs/data/dropbear/authorized_keys" || fail "a key added later was not kept"
+
+setup
+mkdir -p "$TMP/fs/data/dropbear" "$TMP/fs/root/.ssh"
+echo "ssh-ed25519 AAAA kept" > "$TMP/fs/data/dropbear/authorized_keys"
+printf 'ssh-ed25519 AAAA kept\nssh-ed25519 CCCC root\n' > "$TMP/fs/root/.ssh/authorized_keys"
+launch
+[ -L "$TMP/fs/root/.ssh/authorized_keys" ] || fail "root's own keys file was not made a link"
+[ "$(cat "$TMP/fs/data/dropbear/authorized_keys")" = "$(printf 'ssh-ed25519 AAAA kept\nssh-ed25519 CCCC root')" ] ||
+	fail "root's own keys did not join the kept ones once each: $(cat "$TMP/fs/data/dropbear/authorized_keys")"
+
+# A firmware with no BaseOS /data, as TrimUI's, is left alone.
+setup
+launch
+[ ! -e "$TMP/fs/root" ] || fail "a firmware without /data/dropbear was given /root/.ssh"
 
 # Cores that name desktop GL are refused by the loader on a firmware without it, so slot gets the
 # card's shim on its loader path, first, with what was there after it; a port does not.

@@ -128,6 +128,21 @@ if [ ! -f "$FS/etc/ssl/certs/ca-certificates.crt" ] && [ -f "$SYS/ssl/ca-certifi
 	export CURL_CA_BUNDLE="$SSL_CERT_FILE"
 fi
 
+# Root's SSH keys. A BaseOS update brings a fresh root filesystem, and an empty /root with it, but
+# keeps /data, where dropbear's host keys are; so the keys live beside those, and
+# /root/.ssh/authorized_keys, where dropbear looks, points there. Keys in a real file there join
+# the kept ones first.
+KEYS="$FS/root/.ssh/authorized_keys"
+KEPT="$FS/data/dropbear/authorized_keys"
+if [ -d "$FS/data/dropbear" ] && [ ! -L "$KEYS" ]; then
+	if [ -f "$KEYS" ]; then
+		cat "$KEPT" "$KEYS" 2> /dev/null | awk 'NF && !seen[$0]++' > "$KEPT.new" &&
+			mv -f "$KEPT.new" "$KEPT"
+	fi
+	touch "$KEPT" && chmod 600 "$KEPT" && mkdir -p "$FS/root/.ssh" && chmod 700 "$FS/root/.ssh" &&
+		ln -sfn "$KEPT" "$KEYS"
+fi
+
 # link TARGET AT: AT made a link to TARGET, unless something other than a link is there.
 link() {
 	[ -e "$2" ] && [ ! -L "$2" ] && return 0
@@ -145,11 +160,14 @@ if [ -f "$SD/.unslot-port" ]; then
 			link "$SD/Ports" "$FS/roms/ports"
 			# Ensure PortMaster helpers stay executable on ext4 cards even if copied or
 			# unpacked without Unix modes.
-			for bin in "$SYS/bin/bash" "$SYS/bin/zip" "$SYS/bin/umount" \
+			for bin in "$SYS/bin"/* "$SYS/libexec"/* "$SYS/python3/bin"/* \
 				"$SYS/PortMaster/gptokeyb" "$SYS/PortMaster/gptokeyb2" \
-				"$SYS/PortMaster/portmsg.aarch64" "$SYS/PortMaster/harbourmaster" \
-				"$SYS/PortMaster/7zzs.aarch64" "$SYS/PortMaster/innoextract.aarch64" \
-				"$SYS/PortMaster/xdelta3" "$SYS/PortMaster/astcenc.aarch64" \
+				"$SYS/PortMaster/gptokeyb.armhf" "$SYS/PortMaster/gptokeyb2.armhf" \
+				"$SYS/PortMaster/portmsg.aarch64" "$SYS/PortMaster/sdl2imgshow.aarch64" \
+				"$SYS/PortMaster/sdl2imgshow.armhf" "$SYS/PortMaster/harbourmaster" \
+				"$SYS/PortMaster/7zzs.aarch64" "$SYS/PortMaster/7zzs.armhf" \
+				"$SYS/PortMaster/innoextract.aarch64" "$SYS/PortMaster/xdelta3" \
+				"$SYS/PortMaster/xdelta3.armhf" "$SYS/PortMaster/astcenc.aarch64" \
 				"$SYS/PortMaster/sdl_resolution.aarch64" \
 				"$SYS/PortMaster/runtimes/love_11.5/love.aarch64"; do
 				[ -f "$bin" ] && [ ! -x "$bin" ] && chmod 755 "$bin" 2>/dev/null || true
@@ -163,6 +181,8 @@ if [ -f "$SD/.unslot-port" ]; then
 				fi
 			fi
 			[ -e "$FS/bin/bash" ] || link "$SYS/bin/bash" "$FS/bin/bash"
+			[ -e "$FS/usr/bin/python3" ] || [ ! -f "$SYS/bin/python3" ] || link "$SYS/bin/python3" "$FS/usr/bin/python3"
+			[ -e "$FS/usr/bin/python" ] || [ ! -f "$SYS/bin/python" ] || link "$SYS/bin/python" "$FS/usr/bin/python"
 			[ -e "$FS/dev/fd" ] || link /proc/self/fd "$FS/dev/fd"
 			for i in 0:stdin 1:stdout 2:stderr; do
 				[ -e "$FS/dev/${i#*:}" ] || link "/proc/self/fd/${i%%:*}" "$FS/dev/${i#*:}"

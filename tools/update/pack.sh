@@ -19,10 +19,16 @@ version="$(cat "$TREE/System/version")"
 # FAT makes every file executable, but a flashed image's ext4 keeps the zip's modes, and Services
 # runs these directly, as launch_frontend.sh does bash and ports do the rest.
 for bin in services/syncthing services/tailscaled services/wireguard-go services/samba/bin/smbd \
-	services/samba/bin/smbpasswd bin/bash bin/zip bin/umount PortMaster/gptokeyb PortMaster/gptokeyb2 \
-	PortMaster/portmsg.aarch64 PortMaster/harbourmaster PortMaster/7zzs.aarch64 \
-	PortMaster/innoextract.aarch64 PortMaster/xdelta3 PortMaster/astcenc.aarch64 \
-	PortMaster/sdl_resolution.aarch64 \
+	services/samba/bin/smbpasswd bin/bash bin/zip bin/unzip bin/patch bin/zstd bin/unzstd bin/xz \
+	bin/make bin/patchelf bin/jq bin/lscpu bin/cabextract bin/mpg123 bin/oggdec bin/rsync bin/file \
+	bin/python3 bin/python bin/7z bin/7za bin/xdelta3 bin/umount \
+	libexec/jq libexec/lscpu libexec/cabextract libexec/mpg123 libexec/oggdec libexec/rsync libexec/file \
+	python3/bin/python3.10 \
+	PortMaster/gptokeyb PortMaster/gptokeyb2 PortMaster/gptokeyb.armhf PortMaster/gptokeyb2.armhf \
+	PortMaster/portmsg.aarch64 PortMaster/sdl2imgshow.aarch64 PortMaster/sdl2imgshow.armhf \
+	PortMaster/harbourmaster PortMaster/7zzs.aarch64 PortMaster/7zzs.armhf \
+	PortMaster/innoextract.aarch64 PortMaster/xdelta3 PortMaster/xdelta3.armhf \
+	PortMaster/astcenc.aarch64 PortMaster/sdl_resolution.aarch64 \
 	PortMaster/runtimes/love_11.5/love.aarch64 pico8/bin/wget; do
 	f="$TREE/System/$bin"
 	[ ! -e "$f" ] || [ -x "$f" ] || { echo "$f is not executable" >&2; exit 1; }

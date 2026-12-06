@@ -95,11 +95,11 @@ pub fn sav_file(root: &Path, platform: Platform, stem: &str) -> Option<PathBuf> 
         .find(|p| p.is_file())
 }
 
-const RZIP_MAGIC: &[u8] = b"#RZIPv\x01#";
+pub(crate) const RZIP_MAGIC: &[u8] = b"#RZIPv\x01#";
 
 /// RetroArch's compressed save: a header with the whole length, then zlib chunks each after
 /// its own length.
-fn unrzip(bytes: &[u8]) -> std::io::Result<Vec<u8>> {
+pub(crate) fn unrzip(bytes: &[u8]) -> std::io::Result<Vec<u8>> {
     let bad = || std::io::Error::new(std::io::ErrorKind::InvalidData, "bad rzip save");
     let total = bytes.get(12..20).ok_or_else(bad)?;
     let total = u64::from_le_bytes(total.try_into().map_err(|_| bad())?);

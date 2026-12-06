@@ -1,6 +1,5 @@
-//! The About screen's support panel, under the sticker: the version, the handheld, its OS, its
-//! name and address on the network, the battery and how full the card is, for whoever is helping
-//! with a bug report. Drawn whole into one picture each time a reading changes.
+//! The About screen's reverse-side System Info sticker: sits behind the front UNS-102 sticker
+//! and flips smoothly into view on X (and back around to the original sticker on X again).
 
 use slot_gfx::{Draw, TexId};
 use slot_power::{Battery, Charge};
@@ -10,7 +9,7 @@ use crate::plate::UndoFace;
 use crate::slot_chrome::MOUTH_H;
 use crate::sticker::{STICKER_H, STICKER_W};
 
-/// What the panel shows, gathered by slot, which can read the card and the kernel.
+/// What the reverse side of the About sticker shows, gathered by slot.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct AboutInfo {
     pub version: String,
@@ -21,6 +20,12 @@ pub struct AboutInfo {
     pub ip: Option<String>,
     pub battery: Option<Battery>,
     pub storage: Option<Storage>,
+    /// Optional panel resolution, e.g. `"1024x768"`.
+    pub display: Option<String>,
+    /// Optional total/free memory reading, e.g. `"1.0 GB RAM"`.
+    pub ram: Option<String>,
+    /// Optional uptime reading, e.g. `"2h 14m"`.
+    pub uptime: Option<String>,
 }
 
 /// How much of the card is used, in bytes.
@@ -90,18 +95,23 @@ pub fn about_rows(info: &AboutInfo) -> [(&'static str, String); 7] {
 }
 
 pub const ABOUT_W: u32 = STICKER_W;
-pub const ABOUT_H: u32 = PAD_Y * 2 + ROW_H * LINES;
+pub const ABOUT_H: u32 = STICKER_H;
 
-/// The sticker's black, so the panel reads as a second label on the same handheld.
+/// The sticker's matte black backing, with a crisp silver-grey trim border like a physical label.
 const PLATE: [u8; 4] = [0x23, 0x1f, 0x20, 0xff];
+const BORDER: [u8; 4] = [0x54, 0x50, 0x52, 0xff];
+const RULE: [u8; 4] = [0x3d, 0x39, 0x3a, 0xff];
 const TRACK: [u8; 4] = [0x4a, 0x46, 0x47, 0xff];
 const CORNER: u32 = 12;
-const PAD_X: u32 = 18;
-const PAD_Y: u32 = 8;
-const ROW_H: u32 = 30;
+const PAD_X: u32 = 20;
+const HEADER_Y: u32 = 10;
+const HEADER_H: u32 = 24;
+const RULE_Y: u32 = 38;
+const BODY_Y: u32 = 46;
+const ROW_H: u32 = 34;
 const LINES: u32 = 5;
 /// Room for the longest label, HOSTNAME, before its value.
-const LABEL_W: u32 = 100;
+const LABEL_W: u32 = 96;
 const LABEL_PX: f32 = 13.0;
 const VALUE_PX: f32 = 18.0;
 const METER_H: u32 = 10;
@@ -133,13 +143,56 @@ fn place(line: u32, half: Half) -> (u32, u32, u32) {
         Half::Right => (mid + PAD_X / 2, right),
         Half::Whole => (PAD_X, right),
     };
-    (x, PAD_Y + line * ROW_H, end)
+    (x, BODY_Y + line * ROW_H, end)
 }
 
 pub fn about_face(info: &AboutInfo) -> UndoFace {
     let (w, h) = (ABOUT_W, ABOUT_H);
     let mut rgba = vec![0u8; (w * h * 4) as usize];
-    rounded(&mut rgba, w, (0, 0, w, h), CORNER, PLATE);
+    // Outer subtle trim edge + inner matte sticker body.
+    rounded(&mut rgba, w, (0, 0, w, h), CORNER, BORDER);
+    rounded(
+        &mut rgba,
+        w,
+        (2, 2, w - 4, h - 4),
+        CORNER.saturating_sub(2),
+        PLATE,
+    );
+
+    // Reverse-side technical header bar (matching the front sticker's industrial aesthetic).
+    label_left(
+        &mut rgba,
+        w,
+        (PAD_X, HEADER_Y, 220, HEADER_H),
+        "SYSTEM INFO",
+        INK,
+        13.5,
+    );
+    let mut meta_parts: Vec<String> = vec!["UNS-102 // REV".into()];
+    if let Some(d) = &info.display {
+        meta_parts.push(d.clone());
+    }
+    if let Some(r) = &info.ram {
+        meta_parts.push(r.clone());
+    }
+    if let Some(u) = &info.uptime {
+        meta_parts.push(u.clone());
+    }
+    let meta = meta_parts.join(" \u{b7} ");
+    label_right(
+        &mut rgba,
+        w,
+        (PAD_X + 160, HEADER_Y, w - PAD_X * 2 - 160, HEADER_H),
+        &meta,
+        DIM,
+        12.5,
+    );
+    // Crisp hairline divider beneath the technical header.
+    for x in PAD_X..(w - PAD_X) {
+        let i = ((RULE_Y * w + x) * 4) as usize;
+        rgba[i..i + 4].copy_from_slice(&RULE);
+    }
+
     let [rows @ .., (storage_label, storage_value)] = about_rows(info);
     let label = |rgba: &mut [u8], (x, y): (u32, u32), name: &str| {
         // The small capitals sit a pixel low, so their foot meets the value's baseline.
@@ -181,22 +234,20 @@ fn meter(rgba: &mut [u8], face_w: u32, (x, y, w, h): (u32, u32, u32, u32), fract
     rounded(rgba, face_w, (x, y, fill, h), r, INK);
 }
 
-/// The gap between the sticker and the panel under it, before either is scaled.
-const STACK_GAP: f32 = 12.0;
 const STACK_MARGIN: f32 = 16.0;
 
-/// How much the sticker and the panel are scaled to fit the canvas's width, and where the
-/// sticker's top is: the two are centred together in the room above the slot.
-fn stack(canvas: slot_gfx::Canvas) -> (f32, f32) {
+/// Scales the single About sticker (`660x228`) to fit the canvas width and centres it in the
+/// room above the slot. The System Info face sits on the reverse side of the exact same rect.
+fn centred_sticker(canvas: slot_gfx::Canvas) -> (f32, f32) {
     let room = canvas.w - 2.0 * STACK_MARGIN;
     let scale = (room / STICKER_W as f32).min(1.0);
-    let tall = (STICKER_H as f32 + STACK_GAP + ABOUT_H as f32) * scale;
+    let tall = STICKER_H as f32 * scale;
     let above = canvas.h - MOUTH_H;
     (scale, ((above - tall) / 2.0).max(0.0))
 }
 
 pub fn sticker_rect(canvas: slot_gfx::Canvas) -> (f32, f32, f32, f32) {
-    let (scale, top) = stack(canvas);
+    let (scale, top) = centred_sticker(canvas);
     let (w, h) = (STICKER_W as f32 * scale, STICKER_H as f32 * scale);
     (
         canvas.centred(w.round()).round(),
@@ -207,15 +258,7 @@ pub fn sticker_rect(canvas: slot_gfx::Canvas) -> (f32, f32, f32, f32) {
 }
 
 pub fn about_rect(canvas: slot_gfx::Canvas) -> (f32, f32, f32, f32) {
-    let (scale, top) = stack(canvas);
-    let (w, h) = (ABOUT_W as f32 * scale, ABOUT_H as f32 * scale);
-    let y = top + (STICKER_H as f32 + STACK_GAP) * scale;
-    (
-        canvas.centred(w.round()).round(),
-        y.round(),
-        w.round(),
-        h.round(),
-    )
+    sticker_rect(canvas)
 }
 
 pub fn draw_about(canvas: slot_gfx::Canvas, face: Option<TexId>, out: &mut Vec<Draw>) {
@@ -231,4 +274,77 @@ pub fn draw_about(canvas: slot_gfx::Canvas, face: Option<TexId>, out: &mut Vec<D
         tex,
         alpha: 1.0,
     });
+}
+
+/// Draws the About sticker flipping smoothly in 3D perspective between its front label
+/// (`flip = 0.0`) and its reverse System Info side (`flip = 1.0`), both ways.
+pub fn draw_flipping_sticker(
+    canvas: slot_gfx::Canvas,
+    front: Option<TexId>,
+    back: Option<TexId>,
+    flip: f32,
+    out: &mut Vec<Draw>,
+) {
+    let t = flip.clamp(0.0, 1.0);
+    let eased = t * t * (3.0 - 2.0 * t);
+    let theta = eased * std::f32::consts::PI;
+    let cos = theta.cos();
+    let sin = theta.sin();
+    let tex = if cos >= 0.0 {
+        front.or(back)
+    } else {
+        back.or(front)
+    };
+    let Some(tex) = tex else {
+        return;
+    };
+    let (x, y, w, h) = sticker_rect(canvas);
+    let scale_x = cos.abs().max(0.015);
+    let lift = sin * 8.0;
+    let draw_w = (w * scale_x).max(2.0);
+    let draw_x = x + (w - draw_w) / 2.0;
+    let draw_y = y - lift;
+
+    // Soft cast shadow beneath the sticker as it lifts off the screen during the turn.
+    if sin > 0.02 {
+        out.push(Draw::Rect {
+            x: draw_x + 4.0,
+            y: y + 8.0 + sin * 6.0,
+            w: draw_w,
+            h,
+            colour: [0.0, 0.0, 0.0, sin * 0.28],
+        });
+    }
+
+    out.push(Draw::Tex {
+        x: draw_x,
+        y: draw_y,
+        w: draw_w,
+        h,
+        tex,
+        alpha: 1.0,
+    });
+
+    // Shading curve as the face angles away from the overhead light toward 90 degrees.
+    let shade = (1.0 - scale_x) * 0.42;
+    if shade > 0.01 {
+        out.push(Draw::Rect {
+            x: draw_x,
+            y: draw_y,
+            w: draw_w,
+            h,
+            colour: [0.0, 0.0, 0.0, shade],
+        });
+    }
+    // Thin bright edge gleam right as the physical card passes edge-on.
+    if sin > 0.88 {
+        let gleam = ((sin - 0.88) / 0.12).clamp(0.0, 1.0) * 0.55;
+        out.push(Draw::Rect {
+            x: draw_x + draw_w / 2.0 - 1.5,
+            y: draw_y + 4.0,
+            w: 3.0,
+            h: h - 8.0,
+            colour: [0.95, 0.94, 0.90, gleam],
+        });
+    }
 }

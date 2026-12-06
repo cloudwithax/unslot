@@ -96,7 +96,17 @@ fn the_run_ahead_row_offers_off_and_one_frame() {
 fn the_rows_run_in_the_order_the_user_chose() {
     assert_eq!(
         QuickRow::MAIN.map(QuickRow::label),
-        ["General", "Screen", "Gameplay", "Network", "Online", "Playtime", "Power", "About"]
+        [
+            "General",
+            "Screen",
+            "Gameplay",
+            "Network",
+            "Online",
+            "Cart Studio",
+            "Playtime",
+            "Power",
+            "About"
+        ]
     );
     assert_eq!(
         QuickRow::GENERAL.map(QuickRow::label),
@@ -110,11 +120,13 @@ fn the_rows_run_in_the_order_the_user_chose() {
             "Menu Sounds",
             "Recents",
             "Saturation",
+            "Show Hidden Games",
             "Sound on TV",
             "Theme",
             "Wallpaper",
             "Wallpaper Tint",
             "Date & Time",
+            "Time Zone",
             "Kiosk Mode",
         ]
     );
@@ -202,8 +214,10 @@ fn the_rows_run_in_the_order_the_user_chose() {
             "Rewind",
             "Rumble",
             "Run-Ahead",
+            "Show FPS",
             "Turbo Buttons",
-            "Controls"
+            "Controls",
+            "Cheats"
         ]
     );
     let opens: Vec<QuickRow> = QuickRow::ALL.into_iter().filter(|r| r.opens()).collect();
@@ -212,6 +226,7 @@ fn the_rows_run_in_the_order_the_user_chose() {
         [
             QuickRow::Screen,
             QuickRow::DateTime,
+            QuickRow::TimeZone,
             QuickRow::About,
             QuickRow::Game,
             QuickRow::General,
@@ -237,6 +252,7 @@ fn the_rows_run_in_the_order_the_user_chose() {
             QuickRow::Achievements,
             QuickRow::TrophyRoom,
             QuickRow::Playtime,
+            QuickRow::CartStudio,
             QuickRow::Retroshelf,
             QuickRow::Kiosk,
             QuickRow::Cast,
@@ -245,6 +261,9 @@ fn the_rows_run_in_the_order_the_user_chose() {
             QuickRow::Upload,
             QuickRow::Online,
             QuickRow::Hostname,
+            QuickRow::Bios,
+            QuickRow::Cheats,
+            QuickRow::SaveBackups,
         ]
         .into_iter()
         .chain(
@@ -304,9 +323,9 @@ fn a_hidden_row_is_stepped_over_and_takes_no_place() {
     assert_eq!(QuickRow::Wallpaper.down(&hidden), QuickRow::DateTime);
     assert_eq!(QuickRow::DateTime.up(&hidden), QuickRow::Wallpaper);
     assert_eq!(QuickRow::BatteryDisplay.up(&hidden), QuickRow::Kiosk);
-    assert_eq!(QuickRow::DateTime.position(&hidden), 12);
+    assert_eq!(QuickRow::DateTime.position(&hidden), 13);
     assert_eq!(QuickRow::Wallpaper.down(&[]), QuickRow::WallpaperTint);
-    assert_eq!(QuickRow::DateTime.position(&[]), 13);
+    assert_eq!(QuickRow::DateTime.position(&[]), 14);
     assert_eq!(
         slot_ui::quick_row_top(QuickRow::DateTime, &hidden)
             - slot_ui::quick_row_top(QuickRow::Wallpaper, &hidden),
@@ -471,6 +490,7 @@ fn the_in_game_pages_hold_their_rows_in_order() {
         [
             QuickRow::Resume,
             QuickRow::States,
+            QuickRow::SaveBackups,
             QuickRow::Settings,
             QuickRow::PlayCast,
             QuickRow::ExitGame

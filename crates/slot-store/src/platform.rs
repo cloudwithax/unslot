@@ -169,7 +169,7 @@ const SPECS: [Spec; Platform::COUNT] = [
         native: false,
         picture: (240, 160),
         header: Header::Gba,
-        cores: &[Core::Mgba, Core::Gpsp, Core::VbaNext, Core::Vbam],
+        cores: &[Core::Mgba, Core::Gpsp, Core::Armgba, Core::VbaNext, Core::Vbam],
         shaders: HANDHELD_SHADERS,
         shader: Shader::Grid,
         colour_correction: true,

@@ -116,6 +116,7 @@ pub struct DevicePlatform {
     motor: Option<Motor>,
     gpio_motor: Option<GpioMotor>,
     pad_motor: PadMotor,
+    ff_pads: FfPadMotors,
     led: Option<Led>,
 }
 
@@ -168,6 +169,7 @@ impl DevicePlatform {
                 Led::Mono { dir, max }
             }
         });
+        let internal_motor = motor.as_ref().map(|m| m.name.clone());
         DevicePlatform {
             root,
             sysfs: sysfs.to_path_buf(),
@@ -182,6 +184,12 @@ impl DevicePlatform {
                 sysfs: sysfs.to_path_buf(),
                 node: None,
                 level: 0,
+            },
+            ff_pads: FfPadMotors {
+                sysfs: sysfs.to_path_buf(),
+                internal: internal_motor,
+                pads: Vec::new(),
+                strength: 0,
             },
             led,
         }
@@ -284,14 +292,48 @@ pub fn has_bit(mask: &str, bit: u16) -> bool {
     }
 }
 
+fn is_external_bus(node: &Path) -> bool {
+    fs::read_to_string(node.join("device/id/bustype"))
+        .ok()
+        .and_then(|s| u16::from_str_radix(s.trim(), 16).ok())
+        .is_some_and(|bus| bus == 0x0003 || bus == 0x0005)
+}
+
+fn has_ff_rumble(node: &Path) -> bool {
+    fs::read_to_string(node.join("device/capabilities/ff")).is_ok_and(|ff| has_bit(&ff, FF_RUMBLE))
+}
+
 pub fn rumble_node(sysfs: &Path) -> Option<String> {
-    let dir = first_dir(&sysfs.join("class/input"), |node| match fs::read_to_string(
-        node.join("device/capabilities/ff"),
-    ) {
-        Ok(ff) => has_bit(&ff, FF_RUMBLE),
-        Err(_) => false,
-    })?;
+    // Prefer the handheld's built-in motor (non-USB/non-BT) so an already-plugged USB controller
+    // at boot doesn't hijack the internal motor slot; fall back to any FF_RUMBLE node.
+    let dir = first_dir(&sysfs.join("class/input"), |node| {
+        has_ff_rumble(node) && !is_external_bus(node)
+    })
+    .or_else(|| first_dir(&sysfs.join("class/input"), has_ff_rumble))?;
     Some(dir.file_name()?.to_string_lossy().into_owned())
+}
+
+/// External USB or Bluetooth `EV_FF` (`FF_RUMBLE`) evdev nodes, discovered dynamically as pads
+/// are plugged in and unplugged.
+pub fn external_rumble_nodes(sysfs: &Path, exclude: Option<&str>) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(sysfs.join("class/input")) else {
+        return Vec::new();
+    };
+    let mut nodes: Vec<PathBuf> = entries
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with("event"))
+        })
+        .collect();
+    nodes.sort();
+    nodes
+        .into_iter()
+        .filter(|node| is_external_bus(node) && has_ff_rumble(node))
+        .filter_map(|node| node.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .filter(|name| exclude != Some(name.as_str()))
+        .collect()
 }
 
 pub fn motor_change(strength: u16, running: bool) -> Option<bool> {
@@ -420,6 +462,34 @@ impl PadMotor {
     }
 }
 
+struct FfPadMotors {
+    sysfs: PathBuf,
+    internal: Option<String>,
+    pads: Vec<Motor>,
+    strength: u16,
+}
+
+impl FfPadMotors {
+    fn set(&mut self, strength: u16) {
+        if strength == self.strength {
+            return;
+        }
+        let starting = self.strength == 0 && strength > 0;
+        if starting {
+            for name in external_rumble_nodes(&self.sysfs, self.internal.as_deref()) {
+                if self.pads.iter().any(|p| p.name == name) {
+                    continue;
+                }
+                if let Some(motor) = Motor::open_named(&name, strength) {
+                    self.pads.push(motor);
+                }
+            }
+        }
+        self.pads.retain_mut(|motor| motor.play_strength(strength));
+        self.strength = strength;
+    }
+}
+
 struct Motor {
     node: fs::File,
     name: String,
@@ -479,10 +549,10 @@ extern "C" {
     fn dup2(old: c_int, new: c_int) -> c_int;
 }
 
-fn upload(node: &fs::File, id: i16) -> Option<i16> {
+fn upload_strength(node: &fs::File, id: i16, strength: u16) -> Option<i16> {
     #[cfg(not(unix))]
     {
-        let _ = (node, id);
+        let _ = (node, id, strength);
         None
     }
     #[cfg(unix)]
@@ -495,8 +565,8 @@ fn upload(node: &fs::File, id: i16) -> Option<i16> {
             replay: FfReplay::default(),
             _align: 0,
             rumble: FfRumble {
-                strong: u16::MAX,
-                weak: u16::MAX,
+                strong: strength,
+                weak: strength,
             },
             _tail: [0; 28],
         };
@@ -515,25 +585,62 @@ fn upload(node: &fs::File, id: i16) -> Option<i16> {
     }
 }
 
+fn upload(node: &fs::File, id: i16) -> Option<i16> {
+    upload_strength(node, id, u16::MAX)
+}
+
 impl Motor {
     fn open(sysfs: &Path) -> Option<Motor> {
         let name = rumble_node(sysfs)?;
+        Motor::open_named(&name, u16::MAX)
+    }
+
+    fn open_named(name: &str, initial_strength: u16) -> Option<Motor> {
         let node = fs::OpenOptions::new()
             .read(true)
             .write(true)
-            .open(Path::new(DEV_INPUT).join(&name))
+            .open(Path::new(DEV_INPUT).join(name))
             .map_err(|e| eprintln!("slot: rumble {name}: {e}"))
             .ok()?;
-        let Some(id) = upload(&node, -1) else {
+        let Some(id) = upload_strength(&node, -1, initial_strength) else {
             eprintln!("slot: rumble {name}: {}", std::io::Error::last_os_error());
             return None;
         };
         Some(Motor {
             node,
-            name,
+            name: name.to_string(),
             id,
             running: false,
         })
+    }
+
+    fn play_strength(&mut self, strength: u16) -> bool {
+        let on = strength > 0;
+        if on {
+            match upload_strength(&self.node, self.id, strength)
+                .or_else(|| upload_strength(&self.node, -1, strength))
+            {
+                Some(id) => self.id = id,
+                None => return false,
+            }
+        }
+        let ev = FfEvent {
+            sec: 0,
+            usec: 0,
+            kind: EV_FF,
+            code: self.id as u16,
+            value: i32::from(on),
+        };
+        let bytes = unsafe {
+            std::slice::from_raw_parts(&ev as *const FfEvent as *const u8, size_of::<FfEvent>())
+        };
+        match (&self.node).write_all(bytes) {
+            Ok(()) => {
+                self.running = on;
+                true
+            }
+            Err(_) => false,
+        }
     }
 
     fn play(&mut self, on: bool) {
@@ -792,6 +899,7 @@ impl Platform for DevicePlatform {
 
     fn set_rumble(&mut self, strength: u16) {
         self.pad_motor.set(strength);
+        self.ff_pads.set(strength);
         if let Some(motor) = &mut self.gpio_motor {
             motor.set(strength);
         }

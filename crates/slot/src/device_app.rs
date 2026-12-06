@@ -169,7 +169,9 @@ pub fn run() {
     slot::boot_time::mark("bezel");
     let mut input = DeviceInput::open(&root);
     let target = slot::baseos::var("BASEOS_TARGET").unwrap_or_default();
-    frontend.set_left_stick(slot::input::evdev::has_left_stick(&target));
+    let built_in_stick = slot::input::evdev::has_left_stick(&target);
+    let mut had_stick = built_in_stick || input.has_stick();
+    frontend.set_left_stick(had_stick);
     slot::boot_time::mark("input");
     let card = root.clone();
     let _ = std::thread::Builder::new()
@@ -195,6 +197,11 @@ pub fn run() {
         }
         let began = Instant::now();
         let advance = ft::span(ev::PRESENT_ADVANCE, 0);
+        let now_stick = built_in_stick || input.has_stick();
+        if now_stick != had_stick {
+            had_stick = now_stick;
+            frontend.set_left_stick(now_stick);
+        }
         input.steer_with_stick(frontend.app().left_stick_dpad());
         frontend.advance(&mut input);
         drop(advance);

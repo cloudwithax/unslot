@@ -14,18 +14,70 @@ export ESUDO=""
 export ESUDOKILL="-1"
 export ESUDOKILL2="-1"
 
-# BaseOS has no udev, so SDL finds the handheld's pad only through the kernel's joystick node.
-export SDL_LINUX_JOYSTICK_CLASSIC=1
+# BaseOS has no udev, so SDL finds evdev pads through SDL_JOYSTICK_DEVICE (built-in plus any
+# USB or Bluetooth controllers plugged in). Each pad keeps its real hardware GUID so PortMaster's
+# gamecontrollerdb.txt matches USB/BT controllers cleanly instead of a catch-all `default` entry.
 export SDL_GAMECONTROLLERCONFIG_FILE="/tmp/gamecontrollerdb.txt"
 # A port's picture is scaled to the screen by the SDL in libs.aarch64, sharp bilinear: whole
 # pixels kept square, their edges blended, where nearest would double every eighth row of 640x480.
 export SDL_HQ_SCALER="${SDL_HQ_SCALER:-2}"
 
-# The SDL controller mapping for the handheld's own pad, with each button as printed on it. The
-# joystick node numbers buttons and axes in the order of their codes, which models have more or
-# fewer of, so the numbers are worked out from the pad's capabilities, in SYS (by default
-# /sys/class/input). SDL gives the pad no GUID through that node, so the mapping is SDL's
-# default one, used for any pad without its own.
+# Computes SDL2's 32-hex-char little-endian joystick GUID from sysfs device/id/* (and device/name
+# when vendor/product are 0, matching SDL_LinuxJoystickGetGUID).
+unslot_sdl_guid() {
+  local dev="$1" bus vend prod ver name hex="" i ch
+  bus=$((16#$(cat "$dev/id/bustype" 2>/dev/null || echo 0)))
+  vend=$((16#$(cat "$dev/id/vendor" 2>/dev/null || echo 0)))
+  prod=$((16#$(cat "$dev/id/product" 2>/dev/null || echo 0)))
+  ver=$((16#$(cat "$dev/id/version" 2>/dev/null || echo 0)))
+  printf -v hex "%02x%02x0000" $((bus & 0xff)) $(((bus >> 8) & 0xff))
+  if (( vend != 0 && prod != 0 )); then
+    printf "%s%02x%02x0000%02x%02x0000%02x%02x0000" \
+      "$hex" \
+      $((vend & 0xff)) $(((vend >> 8) & 0xff)) \
+      $((prod & 0xff)) $(((prod >> 8) & 0xff)) \
+      $((ver & 0xff)) $(((ver >> 8) & 0xff))
+  else
+    name="$(cat "$dev/name" 2>/dev/null)"
+    for ((i = 0; i < 12; i++)); do
+      if (( i < ${#name} )); then
+        ch="${name:i:1}"
+        printf -v hex "%s%02x" "$hex" "'$ch"
+      else
+        hex+="00"
+      fi
+    done
+    printf "%s" "$hex"
+  fi
+}
+
+# Lists every gamepad/joystick /dev/input/event* node (built-in and USB/BT), colon-separated.
+unslot_joystick_devices() {
+  local sys="${1:-/sys/class/input}" d dev leaf list=""
+  for d in "$sys"/event*; do
+    [ -d "$d/device/capabilities" ] || continue
+    dev="$d/device"
+    leaf="${d##*/}"
+    [ -e "/dev/input/$leaf" ] || continue
+    local -a key=()
+    read -r -a key < "$dev/capabilities/key" 2>/dev/null || continue
+    local count=${#key[@]} code has_pad=0
+    for code in 0x120 0x130 0x131 0x133 0x134 0x136 0x13a 0x13b 0x220; do
+      local w=$((code / 64))
+      if (( w < count )) && (( (16#${key[count - 1 - w]} >> (code % 64)) & 1 )); then
+        has_pad=1
+        break
+      fi
+    done
+    if (( has_pad )); then
+      list="${list:+$list:}/dev/input/$leaf"
+    fi
+  done
+  printf "%s" "$list"
+}
+
+# The SDL controller mapping for the H700 handheld's own pad (`ANBERNIC-keys`), keyed by its real
+# hardware GUID so USB and Bluetooth controllers can use their own entries in gamecontrollerdb.txt.
 unslot_pad_mapping() {
   local sys="${1:-/sys/class/input}" dev="" d code n i
   for d in "$sys"/event*; do
@@ -46,7 +98,7 @@ unslot_pad_mapping() {
     (( w < count )) && (( (16#${words[count - 1 - w]} >> ($2 % 64)) & 1 ))
   }
 
-  # Buttons: the node counts from BTN_JOYSTICK to the last key, then BTN_MISC up to it.
+  # Buttons: evdev counts from BTN_JOYSTICK to the last key, then BTN_MISC up to it.
   local -A button
   n=0
   for ((code = 0x120; code <= 0x2ff; code++)); do
@@ -56,7 +108,9 @@ unslot_pad_mapping() {
     has key $code && button[$code]=$((n++))
   done
 
-  local mapping="default,ANBERNIC-keys"
+  local guid
+  guid="$(unslot_sdl_guid "$dev")"
+  local mapping="${guid},ANBERNIC-keys"
   local -a names=(a b x y leftshoulder rightshoulder back start guide leftstick lefttrigger righttrigger rightstick)
   local -a codes=(0x130 0x131 0x133 0x132 0x134 0x135 0x136 0x137 0x138 0x139 0x13a 0x13b 0x13c)
   for i in "${!names[@]}"; do
@@ -92,9 +146,17 @@ get_controls() {
   LOWRES="N"
   DEVICE="default"
   param_device="unslot"
+  local devs
+  devs="$(unslot_joystick_devices)"
+  if [ -n "$devs" ]; then
+    export SDL_JOYSTICK_DEVICE="$devs"
+    unset SDL_LINUX_JOYSTICK_CLASSIC
+  else
+    export SDL_LINUX_JOYSTICK_CLASSIC=1
+  fi
   sdl_controllerconfig="$(unslot_pad_mapping)"
-  # PortMaster's database for other pads, the handheld's last, so it wins.
-  { cat "$controlfolder/gamecontrollerdb.txt"; echo "$sdl_controllerconfig"; } > /tmp/gamecontrollerdb.txt
+  # PortMaster's database for USB/BT/TrimUI pads, plus the H700 pad's own GUID mapping if present.
+  { cat "$controlfolder/gamecontrollerdb.txt"; [ -n "$sdl_controllerconfig" ] && echo "$sdl_controllerconfig"; } > /tmp/gamecontrollerdb.txt
 }
 
 source "$controlfolder/device_info.txt"

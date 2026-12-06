@@ -13,17 +13,21 @@ fail() {
 	exit 1
 }
 
-# pad NAME KEYS ABS: an input device as sysfs shows it.
+# pad NAME KEYS ABS: an input device as sysfs shows it, with the ids the H700's own pad reports.
 pad() {
 	dev="$TMP/sys/event$(ls "$TMP/sys" 2>/dev/null | wc -l)/device"
-	mkdir -p "$dev/capabilities"
+	mkdir -p "$dev/capabilities" "$dev/id"
 	echo "$1" > "$dev/name"
 	echo "$2" > "$dev/capabilities/key"
 	echo "$3" > "$dev/capabilities/abs"
+	echo 0019 > "$dev/id/bustype"
+	echo 0001 > "$dev/id/vendor"
+	echo 0001 > "$dev/id/product"
+	echo 0100 > "$dev/id/version"
 }
 
 mapping() {
-	"$BASH" -c 'eval "$(sed -n "/^unslot_pad_mapping()/,/^}/p" "$1")"; unslot_pad_mapping "$2"' \
+	"$BASH" -c 'eval "$(sed -n "/^unslot_sdl_guid()/,/^}/p; /^unslot_pad_mapping()/,/^}/p" "$1")"; unslot_pad_mapping "$2"' \
 		_ "$HERE/System/PortMaster/control.txt" "$TMP/sys"
 }
 
@@ -31,13 +35,13 @@ mapping() {
 # the SDL ports run on: the printed A, B, X and Y on buttons 0, 1, 3 and 2, L2 and R2 on 10 and 11.
 pad axp2202-pek "10000000000000 0" 0
 pad ANBERNIC-keys "400000000 1fff000000000000 0 0 c000000000000 2" 3003c
-want="default,ANBERNIC-keys,a:b0,b:b1,x:b3,y:b2,leftshoulder:b4,rightshoulder:b5,back:b6,start:b7,guide:b8,leftstick:b9,lefttrigger:b10,righttrigger:b11,rightstick:b12,dpup:h0.1,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,leftx:a0,lefty:a1,rightx:a2,righty:a3,platform:Linux,"
+want="19000000010000000100000000010000,ANBERNIC-keys,a:b0,b:b1,x:b3,y:b2,leftshoulder:b4,rightshoulder:b5,back:b6,start:b7,guide:b8,leftstick:b9,lefttrigger:b10,righttrigger:b11,rightstick:b12,dpup:h0.1,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,leftx:a0,lefty:a1,rightx:a2,righty:a3,platform:Linux,"
 [ "$(mapping)" = "$want" ] || fail "the CubeXX's mapping is wrong: $(mapping)"
 
 # A model without sticks or their clicks: L2 and R2 move down, and nothing is mapped to an axis.
 rm -rf "$TMP/sys"
 pad ANBERNIC-keys "0 dff000000000000 0 0 c000000000000 2" 30000
-want="default,ANBERNIC-keys,a:b0,b:b1,x:b3,y:b2,leftshoulder:b4,rightshoulder:b5,back:b6,start:b7,guide:b8,lefttrigger:b9,righttrigger:b10,dpup:h0.1,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,platform:Linux,"
+want="19000000010000000100000000010000,ANBERNIC-keys,a:b0,b:b1,x:b3,y:b2,leftshoulder:b4,rightshoulder:b5,back:b6,start:b7,guide:b8,lefttrigger:b9,righttrigger:b10,dpup:h0.1,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,platform:Linux,"
 [ "$(mapping)" = "$want" ] || fail "a stickless model's mapping is wrong: $(mapping)"
 
 # No handheld pad, nothing to map.

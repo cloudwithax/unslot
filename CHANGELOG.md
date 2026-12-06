@@ -1,5 +1,21 @@
 # Changelog
 
+## v2.20.0
+
+- **Cart Studio & inline search**: onboard Cart Studio across all 56 systems lets you switch between ScreenScraper cart renders and custom-coloured shells, finishes and labels, browse by carousel/list/grid, filter live with an inline keyboard drawer (`X`), and see clear error messages when ScreenScraper or libretro-thumbnails fail to find art.
+- **Cheats**: RetroArch `.cht` cheat files in `Cheats/<Folder>/` (with Sort for Me routing in Upload from Phone), an in-game Gameplay → **Cheats** page when present, per-game persistence in `Config/Cheats`, and automatic disabling in Hardcore RetroAchievements.
+- **ROM soft-patching**: place an `.ips`, `.bps` or `.ups` patch beside a cartridge ROM in `Games/<Folder>/` to apply it in memory on load without touching the ROM, with BPS/UPS CRC verification before launch.
+- **Automatic save backups**: copies each libretro game's existing battery save into `Saves/<Folder>/.backups/` before launch (keeping the newest five distinct copies) with an in-game **Save Backups** restore page that restarts the core cleanly.
+- **Game Info page**: Game Art stores ScreenScraper metadata (year, genre, developer, publisher, players, synopsis in your preferred region/language) in `Labels/<Folder>/Info/<game>.txt` alongside labels, and tapping **B** on the shelf opens a paged Info screen with total playtime.
+- **Hide a game & Random game**: hold **B** on the shelf to hide/unhide entries (`Config/hidden.txt`), toggle **Show Hidden Games** under Settings → General, and jump to a random visible game from Search (`X` on results or Done on an empty search).
+- **Time Zone & Release Notes ("What's New")**: Settings → General → **Time Zone** picks region and city via BaseOS 1.5+ `timedatectl` and updates local time immediately without restarting; Updates now shows **What's New** release notes before installing and displays a one-time summary on first boot after updating.
+- **Phone page downloads & scrubbed logs**: Upload from Phone now works in both directions, streaming a `/backup.zip` of `Saves/`, `States/` and non-secret `Config/` (with sign-ins, Wi-Fi passwords, VPN/Syncthing keys and `kiosk.conf` withheld), listing screenshots newest first to download, and exporting a credential-scrubbed `/logs.zip` with device diagnostics.
+- **Show FPS & BIOS checklist**: Settings → Gameplay → **Show FPS** draws a live `actual / target` frame counter over libretro games, and Settings → Online → **BIOS** lists required and optional BIOS files for every system on the card.
+- **Custom libretro cores & unified core picker**: generic `.so`/`.zip`/`.tar.gz` external libretro core installation with ELF64/aarch64 and symbol validation, plus a unified core list across all systems (replacing the two-socket GBA chip board so armGBA and custom cores are easy to select).
+- **KNULLI / RetroArch save state importer**: automatically imports `.state`, `.state1`–`.state9`, and `.state.auto` files dropped into `Saves/<Folder>` or `States/<Folder>` on boot and moves originals to `States/<Folder>/Imported`.
+- **Global screenshots & flipping About sticker**: global PNG screenshot capture into `Pictures/` (Gallery), and pressing **X Flip** on About flips the device sticker over to show live System Info on the reverse.
+- **Automatic BaseOS updates, SSH key persistence & diagnostics**: card images always build on the latest BaseOS release, unslot automatically fetches newer BaseOS `.bosupd` updates in the background for next-boot installation, root SSH `authorized_keys` survive BaseOS updates via `/data/dropbear/authorized_keys`, and launch failures (including Nodosumi crashes) surface explicit error panels and diagnostics.
+
 ## v2.19.0
 
 - **H700 XX PSP performance fix**: `libunslot-ppsspp.so` now gates its offscreen `EGLPbufferSurface` redirection to Imagination PowerVR GPUs (TrimUI A133P only) instead of enabling it on ARM Mali-G31 (H700), where `glReadPixels` from a Pbuffer stalled for ~166 ms/frame (~2.4 fps). On Mali, readback also uses `GL_BGRA_EXT` directly when advertised, bringing God of War: Chains of Olympus from 2.4 fps to 22.6 fps on H700 XX devices (31% faster than v2.17.0).

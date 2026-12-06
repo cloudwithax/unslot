@@ -39,7 +39,13 @@ pub fn source(platform: Platform, rom: &Path) -> (Vec<&'static str>, u32) {
         .to_ascii_lowercase();
     match platform {
         Platform::Gba => (vec!["Nintendo - Game Boy Advance"], 12),
+        Platform::Gb if ext == "gbc" => {
+            (vec!["Nintendo - Game Boy Color", "Nintendo - Game Boy"], 10)
+        }
         Platform::Gb => (vec!["Nintendo - Game Boy", "Nintendo - Game Boy Color"], 9),
+        Platform::Gbc if ext == "gb" => {
+            (vec!["Nintendo - Game Boy", "Nintendo - Game Boy Color"], 9)
+        }
         Platform::Gbc => (vec!["Nintendo - Game Boy Color", "Nintendo - Game Boy"], 10),
         Platform::Nes => (vec!["Nintendo - Nintendo Entertainment System"], 3),
         Platform::Snes => (vec!["Nintendo - Super Nintendo Entertainment System"], 4),
@@ -91,6 +97,7 @@ pub fn source(platform: Platform, rom: &Path) -> (Vec<&'static str>, u32) {
         Platform::ChannelF => (vec!["Fairchild - Channel F"], 80),
         Platform::Supervision => (vec!["Watara - Supervision"], 207),
         Platform::MegaDuck => (vec!["Welback - Mega Duck"], 90),
+        Platform::Msx if ext == "mx2" => (vec!["Microsoft - MSX2", "Microsoft - MSX"], 116),
         Platform::Msx => (vec!["Microsoft - MSX", "Microsoft - MSX2"], 113),
         Platform::Commodore64 => (vec!["Commodore - 64"], 66),
         Platform::Amiga => (vec!["Commodore - Amiga"], 64),
@@ -335,9 +342,11 @@ pub fn crc_of(rom: &Path) -> Option<u32> {
 
 fn is_disc(rom: &Path) -> bool {
     let ext = rom.extension().and_then(|e| e.to_str()).unwrap_or_default();
-    ["cue", "chd", "pbp", "m3u", "iso"]
-        .iter()
-        .any(|d| ext.eq_ignore_ascii_case(d))
+    [
+        "cue", "chd", "pbp", "m3u", "iso", "gdi", "cdi", "ccd", "toc", "cso",
+    ]
+    .iter()
+    .any(|d| ext.eq_ignore_ascii_case(d))
 }
 
 /// A ScreenScraper login: unslot's developer id, which every call needs, optionally the
@@ -484,7 +493,11 @@ pub fn ss_media_for(text: &str, kind: &str, preferred: Option<&str>) -> Option<S
     let medias = &text[text.find("\"medias\"")?..];
     let found: Vec<(String, String)> = medias
         .split('}')
-        .filter(|m| json::string(m, "type").as_deref() == Some(kind))
+        .filter(|m| {
+            json::string(m, "type")
+                .as_deref()
+                .is_some_and(|t| t.eq_ignore_ascii_case(kind))
+        })
         .filter_map(|m| {
             Some((
                 json::string(m, "region").unwrap_or_default(),
@@ -647,6 +660,14 @@ fn work(
         });
         for cart in carts {
             set(&mut |v| v.current = Some(cart.stem.clone()));
+            // A game that has its label only wants its info, and its art is left as it is.
+            if cart.label.is_some() {
+                if romm.is_none() && info_only(&mut *fetch, &root, login.as_ref(), &cart).is_err() {
+                    set(&mut |v| v.skipped += 1);
+                }
+                set(&mut |v| v.done += 1);
+                continue;
+            }
             let found = match &romm {
                 Some(conf) => {
                     crate::romm::label_for(&mut *http, conf, &mut library, &cart).map(|png| Found {
@@ -720,6 +741,40 @@ pub fn clear(root: &Path) -> usize {
     gone
 }
 
+/// Keeps the info ScreenScraper has for a game that already has its label, asking for nothing
+/// else. An error is ScreenScraper's, to be skipped; a game it does not know, or a system it
+/// does not cover, is written down as asked so it is not asked again.
+fn info_only(
+    fetch: &mut dyn Fetch,
+    root: &Path,
+    login: Option<&SsLogin>,
+    cart: &Cart,
+) -> Result<(), String> {
+    let Some(login) = login else {
+        return Ok(());
+    };
+    let (_, system) = source(cart.platform, &cart.rom);
+    let mut info = crate::info::GameInfo::default();
+    if system != 0 {
+        let crc = match is_disc(&cart.rom) {
+            false => crc_of(&cart.rom),
+            true => None,
+        };
+        let size = std::fs::metadata(&cart.rom).map(|m| m.len()).unwrap_or(0);
+        let file = cart
+            .rom
+            .file_name()
+            .and_then(|f| f.to_str())
+            .unwrap_or(&cart.stem);
+        if let Some(answer) = fetch.get(&ss_url(login, system, crc, size, file))? {
+            let answer = String::from_utf8_lossy(&answer);
+            info = crate::info::from_screenscraper(&answer, login.region.as_deref())
+                .unwrap_or_default();
+        }
+    }
+    crate::info::write(root, cart.platform, &cart.stem, &info).map_err(|e| e.to_string())
+}
+
 /// What one game's search came to: its label once drawn, a picture of its real cart to draw in
 /// place of the model, and whether ScreenScraper was the one that turned it away.
 struct Found {
@@ -761,8 +816,10 @@ fn label_for(
                 if let Some(rating) = art.esrb {
                     let _ = write_scraped_esrb(root, cart.platform, &cart.stem, rating);
                 }
+                let info = art.info.unwrap_or_default();
+                let _ = crate::info::write(root, cart.platform, &cart.stem, &info);
                 logo = png(art.logo);
-                boxart = png(art.boxart);
+                boxart = art.boxart;
                 texture = art.texture;
                 // Only a clean cutout stands in for the model; a photo on its ground does not.
                 render = png(art.render).filter(|b| slot_ui::is_cutout(b));
@@ -817,6 +874,159 @@ fn label_for(
     })
 }
 
+/// All art choices ScreenScraper / libretro can offer for a single cart inside Cart Studio.
+#[derive(Clone, Default)]
+pub struct StudioArt {
+    /// Whole-cart ScreenScraper `support-2D` cutout PNG.
+    pub render: Option<Vec<u8>>,
+    /// Real scanned label (`support-texture`), fitted to 2x label size as PNG.
+    pub real: Option<Vec<u8>>,
+    /// Raw transparent logo PNG (`wheel` / `Named_Logos`) so `Label Color` can recolor it live.
+    pub logo: Option<Vec<u8>>,
+    /// Composed `Logo + Gradient` PNG (tagged with `slot-label`).
+    pub logo_label: Option<Vec<u8>>,
+    /// Composed `Box Art` PNG (`box-2D` / `Named_Boxarts` cropped to label well).
+    pub box_label: Option<Vec<u8>>,
+    /// Why a source gave nothing, one short line each, for Cart Studio to show.
+    pub problems: Vec<String>,
+}
+
+/// Fetches every available ScreenScraper + libretro art choice for `cart`, for Cart Studio.
+pub fn studio_fetch(root: &Path, cart: &Cart) -> Result<StudioArt, String> {
+    let mut fetch = default_fetch();
+    let mut dats = HashMap::new();
+    let login = read_ss_conf(root);
+    studio_fetch_with(&mut *fetch, root, &mut dats, login.as_ref(), cart)
+}
+
+fn default_fetch() -> Box<dyn Fetch> {
+    #[cfg(all(feature = "device", unix))]
+    {
+        Box::new(Curl)
+    }
+    #[cfg(not(all(feature = "device", unix)))]
+    {
+        Box::new(SimFetch)
+    }
+}
+
+fn studio_fetch_with(
+    fetch: &mut dyn Fetch,
+    root: &Path,
+    dats: &mut HashMap<&'static str, Dat>,
+    login: Option<&SsLogin>,
+    cart: &Cart,
+) -> Result<StudioArt, String> {
+    let (sets, system) = source(cart.platform, &cart.rom);
+    let crc = match is_disc(&cart.rom) {
+        false => crc_of(&cart.rom),
+        true => None,
+    };
+    let png = |bytes: Option<Vec<u8>>| bytes.filter(|b| b.starts_with(b"\x89PNG"));
+    let (mut logo, mut boxart, mut texture, mut render) = (None, None, None, None);
+    let mut problems = Vec::new();
+
+    if let Some(login) = login {
+        if system != 0 {
+            let size = std::fs::metadata(&cart.rom).map(|m| m.len()).unwrap_or(0);
+            let file = cart
+                .rom
+                .file_name()
+                .and_then(|f| f.to_str())
+                .unwrap_or(&cart.stem);
+            let with_render = slot_ui::has_real_media(cart.platform);
+            match ss_art(fetch, login, system, crc, size, file, with_render) {
+                Ok(art) => {
+                    logo = png(art.logo);
+                    boxart = art.boxart;
+                    texture = art.texture;
+                    render = png(art.render).filter(|b| slot_ui::is_cutout(b));
+                    if logo.is_none() && boxart.is_none() && texture.is_none() && render.is_none() {
+                        problems.push("ScreenScraper has no art for this game".to_string());
+                    }
+                }
+                Err(e) => problems.push(format!("ScreenScraper failed: {e}")),
+            }
+        }
+    }
+
+    let (had_logo, had_box) = (logo.is_some(), boxart.is_some());
+    let mut asked_libretro = false;
+    let mut libretro_error = None;
+    for set in sets {
+        if logo.is_some() && boxart.is_some() {
+            break;
+        }
+        asked_libretro = true;
+        let dat = match load_dat(fetch, root, dats, set) {
+            Ok(dat) => dat,
+            Err(e) => {
+                libretro_error.get_or_insert(e);
+                continue;
+            }
+        };
+        let stem = cart.shelf_name();
+        let mut names = dat.names_for(crc, stem);
+        if !names.iter().any(|n| n == stem) {
+            names.push(stem.to_string());
+        }
+        for name in names.iter().take(NAMES + 2) {
+            if logo.is_none() {
+                match fetch.get(&thumb_url(set, "Named_Logos", name)) {
+                    Ok(bytes) => logo = png(bytes),
+                    Err(e) => {
+                        libretro_error.get_or_insert(e);
+                    }
+                }
+            }
+            if boxart.is_none() {
+                match fetch.get(&thumb_url(set, "Named_Boxarts", name)) {
+                    Ok(bytes) => boxart = bytes,
+                    Err(e) => {
+                        libretro_error.get_or_insert(e);
+                    }
+                }
+            }
+            if logo.is_some() && boxart.is_some() {
+                break;
+            }
+        }
+    }
+    let libretro_found = (logo.is_some() && !had_logo) || (boxart.is_some() && !had_box);
+    if asked_libretro && !libretro_found {
+        problems.push(match libretro_error {
+            Some(e) => format!("libretro failed: {e}"),
+            None => "libretro has no logo or box art for this game".to_string(),
+        });
+    }
+
+    let found = logo.is_some() || boxart.is_some() || texture.is_some() || render.is_some();
+    if login.is_none() && !found {
+        problems.push("No ScreenScraper login set up".to_string());
+    }
+
+    let (w, h) = slot_ui::label_size(cart);
+    let hue = slot_ui::hue_of(slot_ui::label_colour(&slot_ui::label_text(cart)));
+    let real = texture
+        .as_deref()
+        .and_then(|scan| slot_ui::scraped_label(None, Some(scan), hue, w * 2, h * 2));
+    let logo_label = logo
+        .as_deref()
+        .and_then(|l| slot_ui::scraped_label(Some(l), boxart.as_deref(), hue, w * 2, h * 2));
+    let box_label = boxart
+        .as_deref()
+        .and_then(|b| slot_ui::scraped_label(None, Some(b), hue, w * 2, h * 2));
+
+    Ok(StudioArt {
+        render,
+        real,
+        logo,
+        logo_label,
+        box_label,
+        problems,
+    })
+}
+
 /// ScreenScraper's art for one game: its logo, its box, the scan of its cart's label and a
 /// render of the whole cart, any of which may be missing.
 #[derive(Default)]
@@ -826,6 +1036,7 @@ struct SsArt {
     texture: Option<Vec<u8>>,
     render: Option<Vec<u8>>,
     esrb: Option<Esrb>,
+    info: Option<crate::info::GameInfo>,
 }
 
 /// ScreenScraper's logo and box art for one game, fetched from the `jeuInfos` answer. An error
@@ -845,19 +1056,20 @@ fn ss_art(
     };
     let answer = String::from_utf8_lossy(&answer);
     art.esrb = ss_esrb(&answer);
+    art.info = crate::info::from_screenscraper(&answer, login.region.as_deref());
     let region = login.region.as_deref();
     if let Some(url) = ss_media_for(&answer, "wheel", region) {
-        art.logo = fetch.get(&url)?;
+        art.logo = fetch.get(&url).ok().flatten();
     }
     if let Some(url) = ss_media_for(&answer, "box-2D", region) {
-        art.boxart = fetch.get(&url)?;
+        art.boxart = fetch.get(&url).ok().flatten();
     }
     // The physical media: the label as scanned, and the cart or disc drawn whole where it is one.
     if let Some(url) = ss_media_for(&answer, "support-texture", region) {
-        art.texture = fetch.get(&url)?;
+        art.texture = fetch.get(&url).ok().flatten();
     }
     if let Some(url) = ss_media_for(&answer, "support-2D", region).filter(|_| with_render) {
-        art.render = fetch.get(&url)?;
+        art.render = fetch.get(&url).ok().flatten();
     }
     Ok(art)
 }
@@ -894,7 +1106,11 @@ struct Curl;
 #[cfg(all(feature = "device", unix))]
 impl Fetch for Curl {
     fn get(&mut self, url: &str) -> Result<Option<Vec<u8>>, String> {
-        let tmp = std::env::temp_dir().join(format!("slot-scrape-{}", std::process::id()));
+        let tmp = std::env::temp_dir().join(format!(
+            "slot-scrape-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
         let out = std::process::Command::new("curl")
             .args([
                 "-sSL",
@@ -1186,6 +1402,76 @@ game (
 	rom ( name "Pokemon - Emerald Version (USA) (Beta).gba" size 16777216 crc 0BADBEEF md5 X sha1 Y )
 )
 "#;
+
+    struct Down;
+
+    impl Fetch for Down {
+        fn get(&mut self, _: &str) -> Result<Option<Vec<u8>>, String> {
+            Err("The art servers could not be reached".into())
+        }
+    }
+
+    fn studio_cart(stem: &str) -> Cart {
+        Cart {
+            platform: Platform::Gba,
+            stem: stem.into(),
+            rom: format!("/nonexistent/{stem}.gba").into(),
+            label: None,
+            title: stem.into(),
+            code: String::new(),
+            shell: None,
+        }
+    }
+
+    fn studio_problems(fetch: &mut dyn Fetch, login: Option<&SsLogin>, stem: &str) -> Vec<String> {
+        let root =
+            std::env::temp_dir().join(format!("slot-studio-test-{}-{stem}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let art = studio_fetch_with(fetch, &root, &mut HashMap::new(), login, &studio_cart(stem));
+        let _ = std::fs::remove_dir_all(&root);
+        art.map(|a| a.problems).unwrap_or_else(|e| vec![e])
+    }
+
+    fn login() -> SsLogin {
+        SsLogin {
+            devid: "dev".into(),
+            devpassword: "pw".into(),
+            softname: "unslot".into(),
+            ssid: None,
+            sspassword: None,
+            region: None,
+        }
+    }
+
+    #[test]
+    fn studio_says_why_every_source_came_back_empty() {
+        assert_eq!(
+            studio_problems(&mut Down, Some(&login()), "Down Game"),
+            [
+                "ScreenScraper failed: The art servers could not be reached",
+                "libretro failed: The art servers could not be reached",
+            ]
+        );
+        assert_eq!(
+            studio_problems(&mut SimFetch, None, "Nobody Knows"),
+            [
+                "libretro has no logo or box art for this game",
+                "No ScreenScraper login set up",
+            ]
+        );
+        assert_eq!(
+            studio_problems(&mut SimFetch, Some(&login()), "Nobody Knows Either"),
+            [
+                "ScreenScraper has no art for this game",
+                "libretro has no logo or box art for this game",
+            ]
+        );
+    }
+
+    #[test]
+    fn studio_finding_art_reports_no_problems() {
+        assert!(studio_problems(&mut SimFetch, None, "Pretend Game (USA)").is_empty());
+    }
 
     #[test]
     fn a_crc_finds_its_game_however_the_file_is_named() {

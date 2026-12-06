@@ -1085,6 +1085,20 @@ impl Drop for LibretroCore {
 }
 
 impl RetroCore for LibretroCore {
+    fn set_cheats(&mut self, cheats: &[(bool, String)]) {
+        let (Some(reset), Some(set)) = (self.api.cheat_reset, self.api.cheat_set) else {
+            return;
+        };
+        let _a = Active::bind(&mut self.host);
+        unsafe { reset() };
+        for (i, (on, code)) in cheats.iter().enumerate() {
+            // A code with a NUL in it is not one a core could read.
+            if let Ok(code) = std::ffi::CString::new(code.as_str()) {
+                unsafe { set(i as c_uint, *on, code.as_ptr()) };
+            }
+        }
+    }
+
     fn set_option(&mut self, key: &str, value: &str) {
         LibretroCore::set_option(self, key, value);
     }

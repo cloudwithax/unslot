@@ -179,7 +179,7 @@ impl Http for Curl {
 
 fn post(url: &str, body: Option<&str>, kind: Option<&str>) -> Result<(u16, Vec<u8>), String> {
     let mut cmd = Command::new("curl");
-    cmd.args(["-sS", "--connect-timeout", "10", "--max-time", "30", "-A"])
+    cmd.args(["-sS", "--connect-timeout", "5", "--max-time", "15", "-A"])
         .arg(user_agent())
         .args(["-w", "\n%{http_code}"]);
     if body.is_some() {

@@ -1,8 +1,9 @@
 name: images
 
-# Card images to flash, one a model BaseOS has a release for: BaseOS with a release's unslot
-# already on its BASEOS partition (tools/image/build.sh). Runs after release assets are staged,
-# and can be run by hand to add images to an existing release, including a draft.
+# Card images to flash, one a model BaseOS has a release for: BaseOS's latest release with a
+# release's unslot already on its BASEOS partition (tools/image/build.sh). Runs after release
+# assets are staged, and can be run by hand to add images to an existing release, including a
+# draft.
 on:
   workflow_call:
     inputs:
@@ -19,8 +20,27 @@ permissions:
   contents: write
 
 jobs:
+  baseos:
+    name: latest BaseOS
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.latest.outputs.version }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      # Found once, so every model's image is of the same BaseOS even if one comes out mid-run.
+      - name: Find BaseOS's latest release
+        id: latest
+        run: |
+          set -eu
+          tag="$(gh release view --repo pvaibhav/BaseOS --json tagName --jq .tagName)"
+          case "$tag" in v[0-9]*) ;; *) echo "no latest BaseOS release: '$tag'" >&2; exit 1 ;; esac
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+          echo "Card images are of BaseOS $tag" >> "$GITHUB_STEP_SUMMARY"
+
   image:
     name: image (${{ matrix.target }})
+    needs: baseos
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -40,6 +60,7 @@ jobs:
     env:
       TAG: ${{ inputs.tag }}
       GH_TOKEN: ${{ github.token }}
+      BASEOS_VERSION: ${{ needs.baseos.outputs.version }}
     steps:
       - uses: actions/checkout@v7
         with:

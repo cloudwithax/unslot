@@ -22,6 +22,7 @@ fn info() -> AboutInfo {
             used: 10 * GB,
             total: 40 * GB,
         }),
+        ..AboutInfo::default()
     }
 }
 
@@ -109,9 +110,8 @@ fn filled_along_meter(storage: Storage) -> usize {
         ..info()
     });
     assert_eq!((face.w, face.h), (ABOUT_W, ABOUT_H));
-    // The meter sits on the bottom line; its middle is 8 + 15 above the panel's foot. Only the
-    // left half of the line, where the size text never reaches.
-    let y = (ABOUT_H - 8 - 15) as usize;
+    // The meter sits on the bottom row of the 228px reverse-side sticker (BODY_Y=46, ROW_H=34).
+    let y = (46 + 4 * 34 + 17) as usize;
     (0..ABOUT_W as usize / 2)
         .filter(|x| {
             let at = (y * ABOUT_W as usize + x) * 4;
@@ -157,16 +157,16 @@ fn the_sticker_and_panel_stack_above_the_slot_on_every_canvas() {
         let (sx, sy, sw, sh) = sticker_rect(canvas);
         let (px, py, pw, ph) = about_rect(canvas);
         assert!(sy >= 0.0, "{canvas:?}: the sticker starts at {sy}");
-        assert!(
-            py >= sy + sh,
-            "{canvas:?}: the panel at {py} overlaps the sticker"
+        assert_eq!(
+            (sx, sy, sw, sh),
+            (px, py, pw, ph),
+            "{canvas:?}: reverse system info side must match the front sticker rect"
         );
         assert!(
             py + ph <= canvas.h - MOUTH_H,
-            "{canvas:?}: the panel runs into the slot, to {}",
+            "{canvas:?}: the sticker runs into the slot, to {}",
             py + ph
         );
-        assert_eq!((sx, sw), (px, pw), "{canvas:?}: the two are not one column");
         assert!(sx >= 16.0 && sx + sw <= canvas.w - 16.0, "{canvas:?}");
     }
 }

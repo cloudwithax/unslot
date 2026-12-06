@@ -141,6 +141,31 @@ impl Rebuild {
         Rebuild { done, total }
     }
 
+    /// Warms stale labels gently on a single background thread so booting and browsing stay
+    /// immediate and smooth instead of blocking on a rebuild screen.
+    pub fn start_background(root: &Path, carts: Vec<Cart>) -> Self {
+        let total = carts.len();
+        let done = Arc::new(AtomicUsize::new(0));
+        if total > 0 {
+            let root = root.to_path_buf();
+            let done_bg = done.clone();
+            let spawned = thread::Builder::new()
+                .name("slot-labels-bg".into())
+                .spawn(move || {
+                    for cart in carts {
+                        let _ = label_art(&root, &cart);
+                        done_bg.fetch_add(1, Ordering::Release);
+                        thread::sleep(std::time::Duration::from_millis(2));
+                    }
+                });
+            if let Err(e) = spawned {
+                eprintln!("slot: label cache: background warmer failed to start: {e}");
+                done.store(total, Ordering::Release);
+            }
+        }
+        Rebuild { done, total }
+    }
+
     pub fn done(&self) -> usize {
         self.done.load(Ordering::Acquire).min(self.total)
     }

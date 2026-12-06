@@ -504,3 +504,65 @@ fn cached_sessions_merge_unlock_modes_and_keep_hardcore_upgrades() {
         }
     }
 }
+
+#[test]
+fn cached_reads_return_immediately_and_refresh_in_background() {
+    struct SlowServer {
+        delay_ms: AtomicU64,
+        version: AtomicU64,
+    }
+    impl Http for SlowServer {
+        fn send(&self, _: &HttpRequest) -> Result<(u16, Vec<u8>), String> {
+            let ms = self.delay_ms.load(Ordering::SeqCst);
+            if ms > 0 {
+                std::thread::sleep(Duration::from_millis(ms));
+            }
+            let v = self.version.fetch_add(1, Ordering::SeqCst) + 1;
+            Ok((
+                200,
+                format!(r#"{{"Success":true,"Score":{v},"User":"Benni","Token":"t0k3n"}}"#)
+                    .into_bytes(),
+            ))
+        }
+    }
+    let d = tempfile::tempdir().unwrap();
+    let server = Arc::new(SlowServer {
+        delay_ms: AtomicU64::new(0),
+        version: AtomicU64::new(0),
+    });
+    let offline = Offline::new(d.path(), server.clone());
+    let req = HttpRequest {
+        url: "https://retroachievements.org/dorequest.php".into(),
+        post: Some("r=login2&u=Benni&t=t0k3n".into()),
+        content_type: None,
+    };
+    // First call primes the cache.
+    let (_, first) = offline.send(&req).unwrap();
+    assert!(String::from_utf8_lossy(&first).contains("\"Score\":1"));
+
+    // Subsequent call returns immediately from cache even when upstream is slow,
+    // while refreshing the cache in the background.
+    server.delay_ms.store(350, Ordering::SeqCst);
+    let t0 = Instant::now();
+    let (_, second) = offline.send(&req).unwrap();
+    assert!(
+        t0.elapsed() < Duration::from_millis(150),
+        "cached read blocked for {:?}",
+        t0.elapsed()
+    );
+    assert!(String::from_utf8_lossy(&second).contains("\"Score\":1"));
+
+    // Wait for background refresh to land on disk.
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let (_, third) = offline.send(&req).unwrap();
+        if String::from_utf8_lossy(&third).contains("\"Score\":2") {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "background refresh never updated cache"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}

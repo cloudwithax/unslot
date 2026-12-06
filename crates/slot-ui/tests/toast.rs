@@ -27,7 +27,7 @@ fn a_cart_gpsp_cannot_link_says_there_is_no_link() {
 fn the_banner_says_what_happened_and_never_what_is_on_screen() {
     let all = Toast::all();
     assert_eq!(
-        all[..23],
+        all[..25],
         [
             Toast::StateSaved,
             Toast::StateLoaded,
@@ -52,11 +52,13 @@ fn the_banner_says_what_happened_and_never_what_is_on_screen() {
             Toast::GameMismatch,
             Toast::GameRefused,
             Toast::LinkDrifted,
+            Toast::ScreenshotSaved,
+            Toast::ScreenshotFailed,
         ],
         "a banner was added or dropped: every face is uploaded by its place in this list"
     );
     assert_eq!(
-        all[23..],
+        all[25..],
         GbPalette::all().map(Toast::Palette).collect::<Vec<_>>()[..],
         "the palette banners do not follow the fixed ones in palette order"
     );
@@ -289,4 +291,11 @@ fn the_card_alarm_inks_both_of_its_lines() {
     let half = f.h / 2;
     assert!(inked(0..half), "the first line is blank");
     assert!(inked(half + 8..f.h), "the second line is blank");
+}
+
+#[test]
+fn the_fps_counter_is_a_small_inked_line() {
+    let f = slot_ui::fps_face("59.9 / 60");
+    assert!(f.rgba.chunks(4).any(|p| p[3] > 0), "the counter is blank");
+    assert!(f.w <= 160 && f.h <= 24, "{}x{} is not small", f.w, f.h);
 }

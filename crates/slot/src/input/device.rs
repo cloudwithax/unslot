@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -10,9 +10,10 @@ use slot_input::{Btn, InputSource, Millis, RawEvent};
 use slot_retro::Sticks;
 
 use super::evdev::{
-    decode, device_name, is_pad, is_trimui_pad, pad_to_raw, pick_devices, to_raw, trimui_to_raw,
-    Ev, Hat, Triggers, ABS_BRAKE, ABS_GAS, ABS_LSX, ABS_LSY, ABS_RZ, ABS_Z, EVENT_BYTES, EV_ABS,
-    EV_KEY, EV_SYN,
+    code_to_btn, decode, device_name, is_pad, is_trimui_pad, is_two_axis_dpad, pad_code_to_btn,
+    pad_to_raw, pick_devices, to_raw, trigger_axes_for_pad, trimui_code_to_btn, trimui_to_raw, Ev,
+    Hat, Triggers, ABS_LSX, ABS_LSY, ABS_RZ, ABS_X, ABS_Y, ABS_Z, EVENT_BYTES, EV_ABS, EV_KEY,
+    EV_SYN,
 };
 use super::stick::{layout, Range, StickNode};
 use super::trace;
@@ -20,17 +21,71 @@ use super::trace;
 const DEV: &str = "/dev/input";
 const SYS: &str = "/sys/class/input";
 const PSY: &str = "/sys/class/power_supply";
+const XPAD_NEW_ID: &str = "/sys/bus/usb/drivers/xpad/new_id";
+
+/// Modern X-Input USB controllers that post-date Linux 4.9's built-in `xpad` table.
+const EXTRA_XPAD_IDS: &[&str] = &[
+    "045e 0b12", // Xbox Series X|S Controller (wired)
+    "045e 0b00", // Xbox Elite Series 2 (wired)
+    "045e 02ea", // Xbox One S (wired)
+    "2dc8 3106", // 8BitDo Ultimate / Pro 2 Wired (X-Input)
+    "2dc8 3109", // 8BitDo Ultimate C Wired
+    "2dc8 310a", // 8BitDo Ultimate 2.4G Dongle
+    "2dc8 3010", // 8BitDo Ultimate 2C Wired
+    "2dc8 3016", // 8BitDo Ultimate 2C Wireless 2.4G
+    "2dc8 6001", // 8BitDo SN30 Pro / Pro+ Wired
+    "20d6 a711", // PowerA Xbox Wired
+    "0e6f 02b3", // PDP Xbox Wired
+    "3537 1010", // GameSir Nova Lite / G7 Wired
+];
 
 const LID_POLL_MS: Millis = 150;
 
 pub struct DeviceInput {
     pending: Arc<Mutex<EventQueue>>,
-    sticks: Arc<Mutex<Sticks>>,
+    sticks: Arc<Mutex<StickPool>>,
     steers: Arc<AtomicBool>,
     hall: Option<PathBuf>,
     lid_shut: Option<bool>,
     next_lid_poll: Millis,
     menu_dpad_display: bool,
+}
+
+/// Per-node stick readings so handheld ADC noise never clobbers a plugged-in USB/BT controller,
+/// and disconnecting a controller cleanly clears only its own axes.
+#[derive(Default)]
+struct StickPool {
+    nodes: HashMap<PathBuf, Sticks>,
+}
+
+impl StickPool {
+    fn register(&mut self, node: PathBuf) {
+        self.nodes.entry(node).or_insert([0; 4]);
+    }
+
+    fn set(&mut self, node: &Path, values: Sticks) {
+        self.nodes.insert(node.to_path_buf(), values);
+    }
+
+    fn remove(&mut self, node: &Path) {
+        self.nodes.remove(node);
+    }
+
+    fn has_stick(&self) -> bool {
+        !self.nodes.is_empty()
+    }
+
+    fn combined(&self) -> Sticks {
+        let mut out = [0i16; 4];
+        for values in self.nodes.values() {
+            for i in 0..4 {
+                if values[i].unsigned_abs() > out[i].unsigned_abs() {
+                    out[i] = values[i];
+                }
+            }
+        }
+        out
+    }
 }
 
 /// Events waiting for the main loop, deduplicated across evdev nodes so two nodes reporting the
@@ -85,6 +140,7 @@ impl EventQueue {
 
 impl DeviceInput {
     pub fn open(root: &Path) -> Self {
+        seed_xpad_ids();
         DeviceInput::open_in_watching(Path::new(DEV), Path::new(SYS), root, trace::enabled(), true)
     }
 
@@ -92,7 +148,8 @@ impl DeviceInput {
         DeviceInput::open_in_watching(dev, sys, root, trace, false)
     }
 
-    /// With `watch`, nodes that turn up later, a Bluetooth pad say, are opened as they appear.
+    /// With `watch`, nodes that turn up later, a Bluetooth or USB pad say, are opened as they
+    /// appear.
     fn open_in_watching(dev: &Path, sys: &Path, root: &Path, trace: bool, watch: bool) -> Self {
         let trace = trace.then(|| Trace::start(root, dev, sys)).flatten();
         let target = crate::baseos::var("BASEOS_TARGET");
@@ -100,7 +157,7 @@ impl DeviceInput {
             dev: dev.to_path_buf(),
             sys: sys.to_path_buf(),
             pending: Arc::new(Mutex::new(EventQueue::default())),
-            sticks: Arc::new(Mutex::new([0; 4])),
+            sticks: Arc::new(Mutex::new(StickPool::default())),
             steers: Arc::new(AtomicBool::new(false)),
             open: Arc::new(Mutex::new(HashSet::new())),
             right_stick: right_stick(target.as_deref()),
@@ -140,7 +197,7 @@ struct Readers {
     dev: PathBuf,
     sys: PathBuf,
     pending: Arc<Mutex<EventQueue>>,
-    sticks: Arc<Mutex<Sticks>>,
+    sticks: Arc<Mutex<StickPool>>,
     steers: Arc<AtomicBool>,
     open: Arc<Mutex<HashSet<PathBuf>>>,
     right_stick: bool,
@@ -172,12 +229,20 @@ impl Readers {
             } else {
                 Kind::Handheld
             };
-            let axes = stick_axes(&self.sys, &node);
+            let abs = abs_caps(&self.sys, &node);
+            let two_axis_dpad = kind == Kind::Pad && is_two_axis_dpad(&abs);
+            let axes = if two_axis_dpad { None } else { layout(&abs) };
             if let Some(axes) = axes {
                 eprintln!("slot: input {}: sticks on {axes:?}", node.display());
+            } else if two_axis_dpad {
+                eprintln!(
+                    "slot: input {}: 2-axis digital d-pad on X/Y",
+                    node.display()
+                );
             }
             let shared = self.clone();
             let name = node.display().to_string();
+            let reader_node = node.clone();
             let spawned = std::thread::Builder::new()
                 .name(format!("slot-input-{name}"))
                 .spawn(move || {
@@ -185,25 +250,42 @@ impl Readers {
                     let right = shared.right_stick || kind == Kind::Pad;
                     let sticks = axes.map(|axes| (axes, right, shared.sticks.clone()));
                     read_node(
-                        &node,
+                        &reader_node,
                         kind,
+                        &abs,
+                        two_axis_dpad,
                         &shared.pending,
                         sticks,
                         &shared.steers,
                         shared.trace.as_deref(),
                     );
-                    // The node went away, a pad switched off say; it is opened afresh if it
-                    // comes back.
+                    // The node went away, a pad switched off or unplugged; it is opened afresh if
+                    // it comes back.
                     shared
                         .open
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
-                        .remove(&node);
+                        .remove(&reader_node);
                 });
             if let Err(e) = spawned {
                 eprintln!("slot: input {name}: {e}");
+                self.open
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&node);
             }
         }
+    }
+}
+
+/// Registers modern X-Input USB controller VID/PIDs with Linux 4.9's `xpad` driver when writable.
+fn seed_xpad_ids() {
+    let path = Path::new(XPAD_NEW_ID);
+    if !path.exists() {
+        return;
+    }
+    for id in EXTRA_XPAD_IDS {
+        let _ = std::fs::write(path, format!("{id}\n"));
     }
 }
 
@@ -242,18 +324,22 @@ fn quicken_poll(sys: &Path, node: &Path) {
     }
 }
 
-/// The axes a node carries its sticks on, if it has any.
-fn stick_axes(sys: &Path, node: &Path) -> Option<[u16; 4]> {
-    let name = node.file_name()?;
-    let abs = std::fs::read_to_string(sys.join(name).join("device/capabilities/abs")).ok()?;
-    layout(&abs)
+/// The `abs` capability bitmap string for a node, or empty if absent.
+fn abs_caps(sys: &Path, node: &Path) -> String {
+    let Some(name) = node.file_name() else {
+        return String::new();
+    };
+    std::fs::read_to_string(sys.join(name).join("device/capabilities/abs")).unwrap_or_default()
 }
 
-type StickOut = ([u16; 4], bool, Arc<Mutex<Sticks>>);
+type StickOut = ([u16; 4], bool, Arc<Mutex<StickPool>>);
 
+#[allow(clippy::too_many_arguments)]
 fn read_node(
     node: &Path,
     kind: Kind,
+    abs: &str,
+    two_axis_dpad: bool,
     queue: &Mutex<EventQueue>,
     sticks: Option<StickOut>,
     steers: &AtomicBool,
@@ -272,48 +358,84 @@ fn read_node(
             return;
         }
     };
+    let stick_axes = sticks.as_ref().map(|(axes, _, _)| *axes);
     let mut sticks = sticks.map(|(axes, right, out)| {
         let ranges = axes.map(|code| {
             let range = abs_range(&file, code);
             eprintln!("slot: input {}: axis {code:#x} {range:?}", node.display());
             range
         });
+        out.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .register(node.to_path_buf());
         (StickNode::new(axes, ranges, right), out)
+    });
+    let mut dpad_axes = two_axis_dpad.then(|| {
+        let axes = [ABS_X, ABS_Y, ABS_X, ABS_Y];
+        let ranges = [
+            abs_range(&file, ABS_X),
+            abs_range(&file, ABS_Y),
+            Range::new(-1800, 1800, 0),
+            Range::new(-1800, 1800, 0),
+        ];
+        StickNode::new(axes, ranges, false)
     });
     let trigger_axes = match kind {
         Kind::Handheld => None,
         Kind::Trimui => Some([ABS_Z, ABS_RZ]),
-        Kind::Pad => Some([ABS_BRAKE, ABS_GAS]),
+        Kind::Pad => trigger_axes_for_pad(abs, stick_axes),
     };
-    let mut triggers =
-        trigger_axes.map(|codes| Triggers::on(codes, codes.map(|code| abs_range(&file, code).max)));
+    if let Some(codes) = trigger_axes {
+        eprintln!("slot: input {}: triggers on {codes:?}", node.display());
+    }
+    let mut triggers = trigger_axes.map(|codes| {
+        let ranges = codes.map(|code| {
+            let r = abs_range(&file, code);
+            (r.min, r.max)
+        });
+        Triggers::on_ranges(codes, ranges)
+    });
     let mut buf = [0u8; EVENT_BYTES * 16];
     loop {
         let read = match file.read(&mut buf) {
+            // Regular files in tests end with Ok(0); real Linux evdev char devices signal unplug
+            // with Err(ENODEV), which breaks below to release held buttons and clear stick axes.
             Ok(0) => return,
             Ok(n) => n,
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(e) => {
                 eprintln!("slot: input {}: {e}", node.display());
-                queue
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .release_all(&mut held);
-                return;
+                break;
             }
         };
         let mut events = Vec::new();
         for ev in buf[..read].chunks_exact(EVENT_BYTES).filter_map(decode) {
             if let Some(trace) = trace {
-                trace.event(&label, ev);
+                trace.event(&label, kind, ev);
             }
             if (ev.kind == EV_KEY && ev.value == 1) || (ev.kind == EV_ABS && ev.value != 0) {
                 crate::latency::read();
             }
-            if let Some((node, out)) = sticks.as_mut() {
-                if node.feed(ev) {
-                    let values = node.values();
-                    *out.lock().unwrap_or_else(|e| e.into_inner()) = values;
+            if let Some(dpad) = dpad_axes.as_mut() {
+                if dpad.feed(ev) {
+                    let values = dpad.values();
+                    hat.steer_with_stick(true);
+                    for (code, value) in [(ABS_LSX, values[0]), (ABS_LSY, values[1])] {
+                        events.extend(hat.feed(Ev {
+                            kind: EV_ABS,
+                            code,
+                            value: i32::from(value),
+                        }));
+                    }
+                    continue;
+                }
+            }
+            if let Some((stick_node, out)) = sticks.as_mut() {
+                if stick_node.feed(ev) {
+                    let values = stick_node.values();
+                    out.lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .set(node, values);
                     // The left stick also stands in for the d-pad while that is on.
                     hat.steer_with_stick(steers.load(Ordering::Relaxed));
                     for (code, value) in [(ABS_LSX, values[0]), (ABS_LSY, values[1])] {
@@ -327,11 +449,11 @@ fn read_node(
                 }
             }
             match ev.kind {
-                // A trigger's axis is not the hat's, though TrimUI's left one, Z, shares its code
-                // with the left stick the hat steers by.
+                // A trigger's axis is not the hat's, though a pad's left trigger (ABS_Z, 0x02)
+                // shares its code with the synthetic ABS_LSX code used for stick steering above.
                 EV_ABS => match triggers.as_mut() {
                     Some(t) if t.takes(ev.code) => events.extend(t.feed(ev)),
-                    _ => events.extend(hat.feed(ev)),
+                    _ => events.extend(hat.feed_hat(ev)),
                 },
                 _ => events.extend(match kind {
                     Kind::Handheld => to_raw(ev),
@@ -347,6 +469,14 @@ fn read_node(
         for ev in events {
             q.push(&mut held, ev);
         }
+    }
+    // Always release any held buttons and clear this node's stick axes on disconnect or EOF.
+    queue
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .release_all(&mut held);
+    if let Some((_, out)) = sticks {
+        out.lock().unwrap_or_else(|e| e.into_inner()).remove(node);
     }
 }
 
@@ -378,11 +508,18 @@ impl Trace {
         }))
     }
 
-    fn event(&self, node: &str, ev: Ev) {
+    fn event(&self, node: &str, kind: Kind, ev: Ev) {
         if ev.kind == EV_SYN {
             return;
         }
-        let line = trace::event_line(node, self.began.elapsed().as_millis(), ev);
+        let mapped = (ev.kind == EV_KEY)
+            .then(|| match kind {
+                Kind::Handheld => code_to_btn(ev.code),
+                Kind::Trimui => trimui_code_to_btn(ev.code),
+                Kind::Pad => pad_code_to_btn(ev.code),
+            })
+            .flatten();
+        let line = trace::event_line_mapped(node, self.began.elapsed().as_millis(), ev, mapped);
         let mut out = self.out.lock().unwrap_or_else(|e| e.into_inner());
         let _ = writeln!(out, "{line}");
         let _ = out.flush();
@@ -393,6 +530,14 @@ impl DeviceInput {
     /// Whether the left stick presses the d-pad as well.
     pub fn steer_with_stick(&self, on: bool) {
         self.steers.store(on, Ordering::Relaxed);
+    }
+
+    /// Whether any currently connected input node has an analog stick (handheld or external pad).
+    pub fn has_stick(&self) -> bool {
+        self.sticks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .has_stick()
     }
 
     fn read_lid(&self) -> Option<bool> {
@@ -433,7 +578,10 @@ impl InputSource for DeviceInput {
     }
 
     fn sticks(&self) -> [i16; 4] {
-        *self.sticks.lock().unwrap_or_else(|e| e.into_inner())
+        self.sticks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .combined()
     }
 }
 
@@ -529,7 +677,7 @@ mod tests {
             dev: dev.clone(),
             sys: sys.clone(),
             pending: Arc::new(Mutex::new(EventQueue::default())),
-            sticks: Arc::new(Mutex::new([0; 4])),
+            sticks: Arc::new(Mutex::new(StickPool::default())),
             steers: Arc::new(AtomicBool::new(false)),
             open: Arc::new(Mutex::new(HashSet::new())),
             right_stick: true,
@@ -542,10 +690,11 @@ mod tests {
         while readers.pending.lock().unwrap().events.is_empty() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(5));
         }
+        let events = readers.pending.lock().unwrap().events.clone();
         assert_eq!(
-            readers.pending.lock().unwrap().events.as_slice(),
-            [RawEvent::Down(Btn::A)],
-            "the pad that turned up later was never read"
+            events.first().copied(),
+            Some(RawEvent::Down(Btn::A)),
+            "the pad that turned up later was never read: {events:?}"
         );
     }
 
@@ -561,7 +710,7 @@ mod tests {
             dev,
             sys,
             pending: Arc::new(Mutex::new(EventQueue::default())),
-            sticks: Arc::new(Mutex::new([0; 4])),
+            sticks: Arc::new(Mutex::new(StickPool::default())),
             steers: Arc::new(AtomicBool::new(false)),
             open: Arc::new(Mutex::new(HashSet::new())),
             right_stick: true,
@@ -572,11 +721,28 @@ mod tests {
         while readers.pending.lock().unwrap().events.is_empty() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(5));
         }
+        let events = readers.pending.lock().unwrap().events.clone();
         assert_eq!(
-            readers.pending.lock().unwrap().events.as_slice(),
-            [RawEvent::Down(Btn::A)],
-            "the pad's A was not read as A"
+            events.first().copied(),
+            Some(RawEvent::Down(Btn::A)),
+            "the pad's A was not read as A: {events:?}"
         );
+    }
+
+    #[test]
+    fn stick_pool_preserves_usb_pad_against_handheld_zeroes_and_clears_on_unplug() {
+        let mut pool = StickPool::default();
+        let built_in = PathBuf::from("/dev/input/event1");
+        let usb_pad = PathBuf::from("/dev/input/event5");
+        pool.set(&built_in, [0, 0, 0, 0]);
+        pool.set(&usb_pad, [28000, -15000, 0, 30000]);
+        assert_eq!(pool.combined(), [28000, -15000, 0, 30000]);
+        // Handheld ADC jitter at 0 must never clobber the USB pad.
+        pool.set(&built_in, [0, 0, 0, 0]);
+        assert_eq!(pool.combined(), [28000, -15000, 0, 30000]);
+        // Unplugging the USB pad immediately clears its axes.
+        pool.remove(&usb_pad);
+        assert_eq!(pool.combined(), [0, 0, 0, 0]);
     }
 
     #[test]

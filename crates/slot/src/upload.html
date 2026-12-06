@@ -59,6 +59,39 @@ select{appearance:none;-webkit-appearance:none;width:100%;height:50px;padding:0 
 .mkdir button,.pick-dir{appearance:none;cursor:pointer;height:40px;padding:0 16px;border-radius:999px;border:1px solid var(--edge-hi);background:none;color:var(--ink);font:800 .7rem/1 "Open Sans",sans-serif;letter-spacing:.12em;text-transform:uppercase}
 .pick-dir{position:relative;z-index:1;margin-top:8px}
 .room{color:var(--faint);font-size:.86rem;margin:8px 2px 0}
+.card{margin-top:12px;padding:16px;border-radius:16px;border:1px solid var(--edge);background:var(--housing)}
+.gh-row{display:flex;gap:8px}
+.gh-row input{flex:1;min-width:0;height:44px;padding:0 14px;border-radius:10px;border:1px solid var(--edge);background:var(--recess);color:var(--ink);font:500 .95rem/1 "Open Sans",sans-serif}
+.gh-row button,.pill-btn{appearance:none;cursor:pointer;height:44px;padding:0 18px;border-radius:999px;border:1px solid var(--edge-hi);background:var(--recess);color:var(--ink);font:800 .72rem/1 "Open Sans",sans-serif;letter-spacing:.12em;text-transform:uppercase;white-space:nowrap}
+.gh-row button:hover,.pill-btn:hover{border-color:var(--ink)}
+.gh-row button:disabled,.pill-btn:disabled{opacity:.45;cursor:default}
+.gh-status{margin:10px 2px 0;font-size:.88rem;color:var(--muted)}
+.gh-status.ok{color:var(--ok)}
+.gh-status.bad{color:var(--red-hi)}
+.gh-preview{margin-top:14px;padding-top:14px;border-top:1px solid var(--edge)}
+.gh-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:8px}
+.gh-head b{font-size:1.05rem}
+.badge{display:inline-flex;align-items:center;padding:3px 9px;border-radius:999px;background:var(--recess);border:1px solid var(--edge);font:700 .7rem/1.2 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--ok)}
+.gh-meta{margin:6px 0 12px;font:500 .8rem/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--faint);word-break:break-all}
+.plat-grid{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.plat-chip{appearance:none;cursor:pointer;height:30px;padding:0 11px;border-radius:999px;border:1px solid var(--edge);background:var(--recess);color:var(--muted);font:700 .72rem/1 "Open Sans",sans-serif;letter-spacing:.06em}
+.plat-chip[aria-pressed=true]{background:var(--ink);color:var(--ground);border-color:var(--ink)}
+#core-list{list-style:none;margin:0;padding:0}
+#core-list li{display:flex;align-items:center;gap:12px;padding:10px 0;border-bottom:1px solid color-mix(in srgb,var(--edge) 55%,transparent)}
+#core-list li:last-child{border-bottom:0;padding-bottom:0}
+#core-list li:first-child{padding-top:0}
+#core-list .info{flex:1;min-width:0}
+#core-list .info b{display:block;font-size:.96rem}
+#core-list .info small{display:block;color:var(--faint);font-size:.82rem;word-break:break-word}
+#core-list .rm{appearance:none;cursor:pointer;height:32px;padding:0 12px;border-radius:999px;border:1px solid var(--edge);background:none;color:var(--red-hi);font:800 .68rem/1 "Open Sans",sans-serif;letter-spacing:.1em;text-transform:uppercase}
+#core-list .rm:hover{border-color:var(--red-hi)}
+#core-list .none{color:var(--faint);font-size:.9rem;padding:2px 0}
+a.btn{display:flex;align-items:center;justify-content:center;text-decoration:none;margin-top:14px}
+.out h2{margin:44px 0 0;font-size:1.5rem;letter-spacing:-.03em}
+.shots{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px;margin-top:12px}
+.shots a{display:block;border-radius:10px;overflow:hidden;border:1px solid var(--edge);background:var(--recess)}
+.shots a:hover{border-color:var(--edge-hi)}
+.shots img{display:block;width:100%;aspect-ratio:4/3;object-fit:cover}
 </style></head>
 <body>
 <header class="mast" aria-label="unslot.">{BRAND}</header>
@@ -73,6 +106,7 @@ select{appearance:none;-webkit-appearance:none;width:100%;height:50px;padding:0 
 <button class="chip" type="button" data-kind="bezel" aria-pressed="false">Bezel</button>
 <button class="chip" type="button" data-kind="wallpaper" aria-pressed="false">Wallpaper</button>
 <button class="chip" type="button" data-kind="bootlogo" aria-pressed="false">Boot logo</button>
+<button class="chip" type="button" data-kind="core" aria-pressed="false">Core</button>
 </div>
 
 <div id="where-field">
@@ -94,7 +128,33 @@ select{appearance:none;-webkit-appearance:none;width:100%;height:50px;padding:0 
 <div class="select"><select id="system">{SYSTEMS}</select></div>
 </div>
 
-<span class="label">Files</span>
+<section id="core-panel" hidden>
+<span class="label">Install Core from GitHub</span>
+<div class="card">
+<form class="gh-row" id="gh-form">
+<input id="gh-repo" placeholder="owner/repo or github.com/owner/repo" autocomplete="off" spellcheck="false" aria-label="GitHub repository or release URL">
+<button id="gh-check" type="submit">Inspect</button>
+</form>
+<p class="gh-status" id="gh-status">Enter any GitHub project handle or release URL. unslot verifies it contains a real ARM64 Linux libretro core before installing.</p>
+<div class="gh-preview" id="gh-preview" hidden>
+<div class="gh-head"><b id="gh-name"></b><span class="badge" id="gh-tag"></span><span class="badge">ARM64 Linux</span></div>
+<p class="gh-meta" id="gh-meta"></p>
+<span class="label" style="margin-top:8px">Systems for this core</span>
+<div class="plat-grid" id="gh-plats"></div>
+<button class="btn" id="gh-install" type="button" style="margin-top:16px">Install Core</button>
+</div>
+</div>
+
+<span class="label">Installed Custom Cores</span>
+<div class="card">
+<ul id="core-list"><li class="none">Loading...</li></ul>
+</div>
+
+<span class="label">Or upload a core file (.so, .zip, .tar.gz)</span>
+<div class="plat-grid" id="upload-plats" style="margin-bottom:10px"></div>
+</section>
+
+<span class="label" id="files-label">Files</span>
 <label class="drop" id="drop">
 <input id="files" type="file" multiple>
 <b id="drop-title">Choose files</b>
@@ -106,6 +166,24 @@ select{appearance:none;-webkit-appearance:none;width:100%;height:50px;padding:0 
 
 <button class="btn" id="go" type="button" disabled>Send</button>
 <ul id="log" aria-live="polite"></ul>
+<section class="out">
+<h2>Take it with you.</h2>
+<span class="label">Back up</span>
+<div class="card">
+<p class="hint" style="margin-top:0">One zip of your saves, save states and settings. Sign-ins, Wi-Fi passwords and keys are not included, so you will sign in again after restoring.</p>
+<a class="btn" href="/backup.zip" download>Download backup</a>
+</div>
+<span class="label">Screenshots</span>
+<div class="card">
+<p class="hint" id="shots-note" style="margin-top:0">Looking.</p>
+<div class="shots" id="shots"></div>
+</div>
+<span class="label">Logs</span>
+<div class="card">
+<p class="hint" style="margin-top:0">For a bug report: the logs, your version and your handheld. Logins and keys are left out.</p>
+<a class="btn" href="/logs.zip" download>Download logs</a>
+</div>
+</section>
 </main>
 <script>
 const $=id=>document.getElementById(id);
@@ -113,11 +191,12 @@ const hints={
  files:"Unzip games first, except arcade, Neo Geo and CPS sets, and DOS and Amiga games packed that way. Sort for Me puts what nothing on the handheld opens in Downloads.",
  bezel:"A PNG the size of the screen, with a clear window for the game. Send its .info too if it has one, or a RetroArch overlay's .cfg with its PNG.",
  wallpaper:"A PNG or a JPEG. It becomes the wallpaper as soon as it arrives.",
- bootlogo:"A PNG, a JPEG or a BMP, up to 8 MiB. It becomes the boot logo as soon as it arrives."
+ bootlogo:"A PNG, a JPEG or a BMP, up to 8 MiB. It becomes the boot logo as soon as it arrives.",
+ core:"Drop an ARM64 Linux libretro .so, .zip, or .tar.gz here. Leave systems unselected to auto-detect from the core's metadata, or select specific systems above."
 };
-const accept={files:"",bezel:".png,.info,.cfg",wallpaper:".png,.jpg,.jpeg",bootlogo:".png,.jpg,.jpeg,.bmp"};
+const accept={files:"",bezel:".png,.info,.cfg",wallpaper:".png,.jpg,.jpeg",bootlogo:".png,.jpg,.jpeg,.bmp",core:".so,.zip,.gz,.tgz"};
 const FOLDER_ICON='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5h5l2 2h8A1.5 1.5 0 0 1 21 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"/></svg>';
-let kind="files",where="sort",dir="",picked=[];
+let kind="files",where="sort",dir="",picked=[],allPlatforms=[],ghInspected=null,ghSelectedPlats=new Set(),uploadSelectedPlats=new Set();
 const hidden=path=>path.split("/").some(p=>p.startsWith("."));
 function size(b){const u=["B","KB","MB","GB","TB"];let i=0;while(b>=1024&&i<4){b/=1024;i++}return(i?b.toFixed(1):b)+" "+u[i]}
 function pick(k){
@@ -125,12 +204,126 @@ function pick(k){
  document.querySelectorAll("[data-kind]").forEach(c=>c.setAttribute("aria-pressed",c.dataset.kind===k));
  $("system-field").hidden=k!=="bezel";
  $("where-field").hidden=k!=="files";
+ $("core-panel").hidden=k!=="core";
+ $("files-label").hidden=k==="core";
  $("pick-dir").hidden=k!=="files";
  $("files").accept=accept[k];
  $("hint").textContent=hints[k];
  if(k!=="files")picked=picked.filter(f=>!f.path.includes("/"));
+ if(k==="core")loadCores();
  chosen();
 }
+function renderPlatChips(container,selected){
+ container.textContent="";
+ allPlatforms.forEach(p=>{
+  const b=document.createElement("button");
+  b.type="button";
+  b.className="plat-chip";
+  b.textContent=p.key;
+  b.title=p.name;
+  b.setAttribute("aria-pressed",selected.has(p.key));
+  b.onclick=()=>{
+   if(selected.has(p.key))selected.delete(p.key);else selected.add(p.key);
+   b.setAttribute("aria-pressed",selected.has(p.key));
+  };
+  container.append(b);
+ });
+}
+async function loadCores(){
+ try{
+  const r=await fetch("/cores");
+  if(!r.ok)return;
+  const data=await r.json();
+  allPlatforms=data.platforms||[];
+  renderPlatChips($("upload-plats"),uploadSelectedPlats);
+  if(ghInspected)renderPlatChips($("gh-plats"),ghSelectedPlats);
+  const ul=$("core-list");ul.textContent="";
+  if(!data.cores||!data.cores.length){
+   const li=document.createElement("li");li.className="none";li.textContent="No custom cores installed yet.";ul.append(li);return;
+  }
+  data.cores.forEach(c=>{
+   const li=document.createElement("li");
+   const info=document.createElement("div");info.className="info";
+   const b=document.createElement("b");b.textContent=c.name;
+   const sm=document.createElement("small");
+   const src=c.repo?(c.repo+(c.tag?" @ "+c.tag:"")):c.file;
+   sm.textContent=(c.platforms||[]).join(", ")+(src?" · "+src:"");
+   info.append(b,sm);
+   const rm=document.createElement("button");rm.type="button";rm.className="rm";rm.textContent="Remove";
+   rm.onclick=async()=>{
+    rm.disabled=true;
+    const res=await fetch("/core/remove?id="+encodeURIComponent(c.id),{method:"POST"});
+    if(res.ok)loadCores();else rm.disabled=false;
+   };
+   li.append(info,rm);ul.append(li);
+  });
+ }catch(_){}
+}
+$("gh-form").onsubmit=async ev=>{
+ ev.preventDefault();
+ const repo=$("gh-repo").value.trim();
+ if(!repo)return;
+ $("gh-check").disabled=true;
+ $("gh-preview").hidden=true;
+ $("gh-status").className="gh-status";
+ $("gh-status").textContent="Checking GitHub releases and validating ARM64 Linux libretro ELF...";
+ try{
+  const r=await fetch("/core/github/inspect?repo="+encodeURIComponent(repo),{method:"POST"});
+  const data=await r.json();
+  if(!r.ok||!data.ok){
+   ghInspected=null;
+   $("gh-status").className="gh-status bad";
+   $("gh-status").textContent=data.error||"Could not verify repository";
+  }else{
+   ghInspected=data;
+   ghSelectedPlats=new Set(data.platforms||[]);
+   $("gh-name").textContent=data.name+(data.version?" "+data.version:"");
+   $("gh-tag").textContent=data.tag;
+   $("gh-meta").textContent=data.repo+" · "+data.asset+" → "+data.file+" · sha256 "+data.sha256.slice(0,12);
+   renderPlatChips($("gh-plats"),ghSelectedPlats);
+   $("gh-preview").hidden=false;
+   $("gh-status").className="gh-status ok";
+   $("gh-status").textContent="Verified libretro core! Pick systems below and click Install Core.";
+  }
+ }catch(_){
+  $("gh-status").className="gh-status bad";
+  $("gh-status").textContent="Could not reach the handheld";
+ }finally{
+  $("gh-check").disabled=false;
+ }
+};
+$("gh-install").onclick=async()=>{
+ if(!ghInspected)return;
+ const plats=[...ghSelectedPlats];
+ if(!plats.length){
+  $("gh-status").className="gh-status bad";
+  $("gh-status").textContent="Select at least one system for this core.";
+  return;
+ }
+ $("gh-install").disabled=true;
+ $("gh-status").className="gh-status";
+ $("gh-status").textContent="Installing "+ghInspected.name+" to Cores/...";
+ try{
+  const url="/core/github/install?repo="+encodeURIComponent(ghInspected.repo)+"&platforms="+encodeURIComponent(plats.join(","));
+  const r=await fetch(url,{method:"POST"});
+  const data=await r.json();
+  if(!r.ok||!data.ok){
+   $("gh-status").className="gh-status bad";
+   $("gh-status").textContent=data.error||"Install failed";
+  }else{
+   $("gh-status").className="gh-status ok";
+   $("gh-status").textContent="Installed "+data.name+" for "+(data.platforms||[]).join(", ")+"!";
+   $("gh-preview").hidden=true;
+   ghInspected=null;
+   loadCores();
+  }
+ }catch(_){
+  $("gh-status").className="gh-status bad";
+  $("gh-status").textContent="Could not reach the handheld";
+ }finally{
+  $("gh-install").disabled=false;
+ }
+};
 document.querySelectorAll("[data-kind]").forEach(c=>c.onclick=()=>pick(c.dataset.kind));
 function aim(w){
  where=w;
@@ -222,15 +415,31 @@ function send(f,to,li){
 }
 $("go").onclick=async()=>{
  const sys=$("system").value;
- const to=kind==="bootlogo"?"bootlogo":kind==="wallpaper"?"{WALLPAPER}":kind==="bezel"?"{BEZEL}"+sys:where==="sort"?"{SORT}":"{FOLDER}"+dir;
+ const coreTo=uploadSelectedPlats.size?"core:"+[...uploadSelectedPlats].join(","):"core";
+ const to=kind==="core"?coreTo:kind==="bootlogo"?"bootlogo":kind==="wallpaper"?"{WALLPAPER}":kind==="bezel"?"{BEZEL}"+sys:where==="sort"?"{SORT}":"{FOLDER}"+dir;
  const files=picked;picked=[];
  $("go").disabled=true;
  const rows=files.map(f=>row(f.path));
  for(let i=0;i<files.length;i++)await send(files[i],to,rows[i]);
  chosen();
  if(kind==="files")walk(dir);
+ if(kind==="core")loadCores();
 };
+async function loadShots(){
+ try{
+  const r=await fetch("/screenshots");
+  const list=(await r.json()).shots||[];
+  $("shots-note").textContent=list.length?"Newest first. Tap one to save it.":"None on the card yet.";
+  list.forEach(s=>{
+   const u="/screenshot?name="+encodeURIComponent(s.name);
+   const a=document.createElement("a");a.href=u;a.download=s.name;a.title=s.name;
+   const i=document.createElement("img");i.loading="lazy";i.src=u;i.alt=s.name;
+   a.append(i);$("shots").append(a);
+  });
+ }catch(e){$("shots-note").textContent="Could not list them."}
+}
 pick("files");
 walk("");
+loadShots();
 </script>
 </body></html>

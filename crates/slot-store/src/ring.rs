@@ -43,6 +43,20 @@ impl StateRing {
         self.evict()
     }
 
+    /// A state brought in from elsewhere, put in without letting any already here go: the ring
+    /// comes back to its size at the next push. Its stamp is moved on a second while taken.
+    pub fn insert(&self, state: &[u8], thumb_png: Option<&[u8]>, secs: i64) -> std::io::Result<()> {
+        std::fs::create_dir_all(&self.dir)?;
+        let stamp = (secs..)
+            .map(crate::stamp::format_stamp)
+            .find(|s| !self.path(s, STATE_EXT).exists())
+            .expect("a free second");
+        if let Some(thumb) = thumb_png {
+            atomic_write(&self.path(&stamp, THUMB_EXT), thumb)?;
+        }
+        atomic_write(&self.path(&stamp, STATE_EXT), &pack(state))
+    }
+
     pub fn list(&self) -> std::io::Result<Vec<StateEntry>> {
         let dir = match std::fs::read_dir(&self.dir) {
             Ok(d) => d,

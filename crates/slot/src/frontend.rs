@@ -9,16 +9,15 @@ use slot_input::{InputSource, Millis};
 use slot_power::{Platform, Power};
 use slot_store::{format_stamp, Appearance, BezelPick, Platform as Console};
 use slot_ui::{
-    about_face, badge_face, bezel_face, chip_face, chip_shadow_face, core_button_legends,
-    date_time, default_game_bezel_face, footer_ink, hint_face, icon_face, keyboard_cap_faces,
-    keyboard_faces, keyboard_text_face, letter_face, letter_panel_face, letter_pill_face,
-    link_button_legends, menu_face, mould_shadow, photo_face, quick_caret_face, quick_label_face,
-    quick_legend_faces, quick_pointer_face, rebuild_count_face, rebuild_title_face,
-    set_clock_hint_face, slot_back, slot_back_light, slot_front, slot_front_light, socket_face,
-    sticker_face, time_text, title_face, toast_face, value_face, wallpaper_face, word_ink,
-    AboutInfo, BezelArt, CartFace, GbShell, Icon, KeyLayout, KeyTex, Keyboard, LetterFaces,
-    LinkBadge, Mould, PowerChoice, QuickMenuFaces, QuickRow, QuickValue, RebuildScreen,
-    StickerFields, Toast, UndoFace, ALERT_PX, BOLT_PX, HUD_ICON_PX, HUD_INK, LEGEND,
+    about_face, arrows_hint_face, badge_face, bezel_face, date_time, default_game_bezel_face,
+    footer_ink, hint_face, icon_face, keyboard_cap_faces, keyboard_faces, keyboard_text_face,
+    letter_face, letter_panel_face, letter_pill_face, link_button_legends, menu_face, mould_shadow,
+    photo_face, quick_caret_face, quick_label_face, quick_legend_faces, quick_pointer_face,
+    set_clock_hint_face, slot_back, slot_back_light, slot_front, slot_front_light, sticker_face,
+    time_text, title_face, toast_face, value_face, wallpaper_face, word_ink, AboutInfo, BezelArt,
+    CartFace, GbShell, Icon, KeyLayout, KeyTex, Keyboard, LetterFaces, LinkBadge, Mould,
+    PowerChoice, QuickMenuFaces, QuickRow, QuickValue, StickerFields, Toast, UndoFace, ALERT_PX,
+    BOLT_PX, HUD_ICON_PX, HUD_INK, LEGEND,
 };
 
 use crate::app::{App, Ground, LinkRow, Phase};
@@ -82,7 +81,7 @@ pub struct Frontend {
     rebuild: Option<Rebuild>,
     stale_check: Option<std::sync::mpsc::Receiver<Vec<slot_store::Cart>>>,
     ui_faces: Option<std::sync::mpsc::Receiver<UiFaces>>,
-    rebuild_faces: RebuildFaces,
+    mould_shadows: Option<std::sync::mpsc::Receiver<(Mould, CartFace)>>,
     link_art: LinkArtBuilder,
     link_art_done: bool,
     core_asked: Option<(Console, String)>,
@@ -109,6 +108,10 @@ pub struct Frontend {
     link_shot: Option<TexId>,
     link_shot_size: (u32, u32),
     link_shot_shown: bool,
+    screenshot_done: Option<std::sync::mpsc::Receiver<Result<std::path::PathBuf, String>>>,
+    studio_worker: crate::studio_faces::StudioWorker,
+    studio_sync: StudioSync,
+    browser_worker: crate::studio_browser::BrowserFaceWorker,
     /// The aspect of the last game frame drawn at its own size, or None for the Game Boy
     /// family's fixed canvas.
     game_aspect: Option<f32>,
@@ -118,11 +121,12 @@ pub struct Frontend {
 }
 
 #[derive(Default)]
-struct RebuildFaces {
-    title: Option<(TexId, u32, u32)>,
-    count: Option<TexId>,
-    count_size: (u32, u32),
-    shown: Option<usize>,
+struct StudioSync {
+    session: u64,
+    gen_sent: u64,
+    face_tex: Option<TexId>,
+    under_tex: [Option<TexId>; 2],
+    chips_tex: Option<TexId>,
 }
 
 #[derive(Default)]
@@ -242,6 +246,8 @@ struct Clocks {
     sync_tex: Option<TexId>,
     cheevo: Option<String>,
     cheevo_tex: Option<TexId>,
+    fps: Option<String>,
+    fps_tex: Option<TexId>,
 }
 
 struct ShelfLook {
@@ -345,11 +351,11 @@ impl Frontend {
 
     pub fn boot_with(platform: Box<dyn Platform>, sink: Box<dyn crate::audio::AudioSink>) -> Self {
         let now = Instant::now();
-        let cart_faces = CartFaces::spawn(platform.root().to_path_buf());
-        let mut session = Session::boot_with(platform.root().to_path_buf(), sink);
+        let root = platform.root().to_path_buf();
+        let cart_faces = CartFaces::spawn(root.clone());
+        let mut session = Session::boot_with(root.clone(), sink);
         crate::boot_time::mark("session");
-        let stale_check =
-            Self::check_labels(platform.root(), session.app().carts().cloned().collect());
+        let stale_check = Self::check_labels(&root, session.app().carts().cloned().collect());
         let timeout = session.app().standby_timeout();
         session.app_mut().set_power(Power::new(platform, timeout));
         Frontend {
@@ -359,12 +365,12 @@ impl Frontend {
             draws: Vec::new(),
             polaroid_texes: Vec::new(),
             title_tex: None,
-            faces: FaceBuilder::spawn(),
+            faces: FaceBuilder::spawn(root.clone()),
             cart_faces,
             rebuild: None,
             stale_check,
             ui_faces: None,
-            rebuild_faces: RebuildFaces::default(),
+            mould_shadows: None,
             link_art: LinkArtBuilder::spawn(),
             link_art_done: false,
             core_asked: None,
@@ -391,6 +397,10 @@ impl Frontend {
             link_shot: None,
             link_shot_size: (0, 0),
             link_shot_shown: false,
+            screenshot_done: None,
+            studio_worker: crate::studio_faces::StudioWorker::spawn(),
+            studio_sync: StudioSync::default(),
+            browser_worker: crate::studio_browser::BrowserFaceWorker::spawn(Some(root)),
             game_aspect: None,
             game_rotation: 0,
             game_was_visible: false,
@@ -415,17 +425,24 @@ impl Frontend {
 
     pub fn upload_faces(&mut self, compositor: &mut Compositor) {
         self.upload_boot_faces(compositor);
+        self.cart_faces.settle(self.session.app_mut(), compositor);
         if let Some(faces) = self.ui_faces.take().and_then(|rx| rx.recv().ok()) {
             self.place_ui_faces(compositor, faces);
+        }
+        if let Some(rx) = self.mould_shadows.take() {
+            for (mould, shadow) in rx {
+                let id = compositor.create_texture(shadow.w, shadow.h, &shadow.rgba);
+                self.session.app_mut().set_cart_shadow(mould, id);
+            }
         }
     }
 
     pub fn upload_boot_faces(&mut self, compositor: &mut Compositor) {
         Self::upload_paper(compositor);
         crate::boot_time::mark("paper");
-        if self.rebuild.is_none() {
-            self.cart_faces.settle(self.session.app_mut(), compositor);
-        }
+        // Enqueue visible carts immediately without blocking the first frame; CartFaces
+        // streams finished textures in asynchronously every frame while placeholders show.
+        self.cart_faces.sync(self.session.app_mut(), compositor);
         crate::boot_time::mark("cart faces");
         let (tx, rx) = std::sync::mpsc::channel();
         let spawned = std::thread::Builder::new()
@@ -458,10 +475,53 @@ impl Frontend {
         let star = slot_ui::star_face(slot_ui::STAR_SCALE, slot_ui::STAR_INK);
         let id = compositor.texture_nearest(star.w, star.h, &star.rgba);
         self.session.app_mut().set_star_face(id, star.w, star.h);
+        // Upload only the active shelf's mould shadows at boot so we do not block on decoding
+        // all 41 embedded shell PNGs; the rest stream in from a background worker.
+        let mut eager = [false; Mould::COUNT];
+        for mould in self.session.app().active_moulds() {
+            if !eager[mould.index()] {
+                eager[mould.index()] = true;
+                let shadow = mould_shadow(mould);
+                let id = compositor.create_texture(shadow.w, shadow.h, &shadow.rgba);
+                self.session.app_mut().set_cart_shadow(mould, id);
+            }
+        }
+        let mut rest: Vec<Mould> = self
+            .session
+            .app()
+            .present_moulds()
+            .into_iter()
+            .filter(|m| !eager[m.index()])
+            .collect();
         for mould in Mould::ALL {
-            let shadow = mould_shadow(mould);
-            let id = compositor.create_texture(shadow.w, shadow.h, &shadow.rgba);
-            self.session.app_mut().set_cart_shadow(mould, id);
+            if !eager[mould.index()] && !rest.contains(&mould) {
+                rest.push(mould);
+            }
+        }
+        if !rest.is_empty() {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let spawned = std::thread::Builder::new()
+                .name("slot-mould-shadows".into())
+                .spawn(move || {
+                    for mould in rest {
+                        let shadow = mould_shadow(mould);
+                        if tx.send((mould, shadow)).is_err() {
+                            return;
+                        }
+                    }
+                });
+            match spawned {
+                Ok(_) => self.mould_shadows = Some(rx),
+                Err(_) => {
+                    for mould in Mould::ALL {
+                        if !eager[mould.index()] {
+                            let shadow = mould_shadow(mould);
+                            let id = compositor.create_texture(shadow.w, shadow.h, &shadow.rgba);
+                            self.session.app_mut().set_cart_shadow(mould, id);
+                        }
+                    }
+                }
+            }
         }
         for (mould, shell) in [
             (Mould::Gba, None),
@@ -623,10 +683,6 @@ impl Frontend {
         let mut cart = |f: CartFace| compositor.create_texture(f.w, f.h, &f.rgba);
         let link_badges = faces.link_badges.into_iter().map(&mut cart).collect();
         let toasts = faces.toasts.into_iter().map(&mut cart).collect();
-        let sockets = faces.sockets.into_iter().map(&mut cart).collect();
-        let chips = faces.chips.into_iter().map(&mut cart).collect();
-        let blank = cart(faces.blank_chip);
-        let shadow = cart(faces.chip_shadow);
         let mut up = |f: UndoFace| (compositor.create_texture(f.w, f.h, &f.rgba), f.w, f.h);
         let lines = faces.shutdown.into_iter().map(&mut up).collect();
         let shared: Vec<_> = faces
@@ -650,14 +706,6 @@ impl Frontend {
         };
         let legend = pack_legend(faces.quick_legend);
         let legend_light = pack_legend(faces.quick_legend_light);
-        let core_legend = faces
-            .core_legend
-            .into_iter()
-            .map(|f| {
-                let (tex, w, _) = up(f);
-                (tex, w)
-            })
-            .collect();
         let roles = faces.link_roles.into_iter().map(&mut up).collect();
         let linked = up(faces.linked);
         let mut pack = |faces: Vec<UndoFace>| -> Vec<(TexId, u32)> {
@@ -688,8 +736,6 @@ impl Frontend {
             legend,
             legend_light,
         });
-        app.set_core_part_faces(sockets, chips, blank, shadow);
-        app.set_core_legend_faces(core_legend);
         app.set_link_menu_faces(roles);
         app.set_link_linked_face(linked);
         app.set_link_legend_faces(link_legend);
@@ -723,8 +769,59 @@ impl Frontend {
         let composed = ft::span(ev::RENDER_COMPOSE, 0);
         self.compose(compositor);
         drop(composed);
+        if self.session.app_mut().take_screenshot_due() {
+            self.capture_screenshot(compositor);
+        }
         let _s = ft::span(ev::GFX_END_FRAME, 0);
         compositor.end_frame(window);
+    }
+
+    fn capture_screenshot(&mut self, compositor: &mut Compositor) {
+        let Some(root) = self.session.app().root().map(|r| r.to_path_buf()) else {
+            self.session.app_mut().screenshot_saved(false);
+            return;
+        };
+        let (w, h) = compositor.frame_size();
+        if w == 0 || h == 0 {
+            self.session.app_mut().screenshot_saved(false);
+            return;
+        }
+        let rgba = compositor.read_frame();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("slot-screenshot".into())
+            .spawn(move || {
+                let _ = tx.send(crate::screenshot::save_rgba(&root, w, h, &rgba));
+            });
+        match spawned {
+            Ok(_) => self.screenshot_done = Some(rx),
+            Err(e) => {
+                eprintln!("slot: screenshot thread failed: {e}");
+                self.session.app_mut().screenshot_saved(false);
+            }
+        }
+    }
+
+    fn poll_screenshot(&mut self) {
+        let Some(rx) = &self.screenshot_done else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(Ok(path)) => {
+                eprintln!("slot: screenshot saved {}", path.display());
+                self.screenshot_done = None;
+                self.session.app_mut().screenshot_saved(true);
+            }
+            Ok(Err(e)) => {
+                eprintln!("slot: screenshot failed: {e}");
+                self.screenshot_done = None;
+                self.session.app_mut().screenshot_saved(false);
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.screenshot_done = None;
+            }
+        }
     }
 
     fn grab_link_shot(&mut self, compositor: &mut Compositor) {
@@ -794,9 +891,7 @@ impl Frontend {
         let begun = ft::span(ev::GFX_BEGIN_FRAME, 0);
         compositor.begin_frame(self.session.app().layout());
         drop(begun);
-        if self.draw_rebuild(compositor) {
-            return;
-        }
+        self.poll_background(compositor);
         if let Some(frame) = self.session.frame() {
             ft::instant(ev::RENDER_FRAME, frame.seq as i64);
             let _s = ft::span(ev::GFX_UPLOAD_GAME, frame.seq as i64);
@@ -877,6 +972,13 @@ impl Frontend {
         sync_page(self.session.app_mut(), compositor, &mut self.page);
         sync_keyboard(self.session.app_mut(), compositor, &mut self.keyboard);
         sync_trophies(self.session.app_mut(), compositor, &mut self.trophies);
+        sync_studio(
+            self.session.app_mut(),
+            compositor,
+            &self.studio_worker,
+            &mut self.studio_sync,
+        );
+        sync_studio_browser(self.session.app_mut(), compositor, &mut self.browser_worker);
         sync_game_bezel(self.session.app_mut(), compositor, &mut self.game_bezel);
         sync_shader(self.session.app_mut(), compositor, &mut self.shader);
         compositor.set_game_bezel(self.session.app().shown_game_bezel());
@@ -940,6 +1042,7 @@ impl Frontend {
         self.draws.clear();
         let app_draw = ft::span(ev::RENDER_APP_DRAW, 0);
         self.session.app().draw(&mut self.draws);
+        self.session.app().draw_launch_error(&mut self.draws);
         drop(app_draw);
         if self.session.game_visible()
             && self.session.app().playing_platform() == Console::Dreamcast
@@ -966,7 +1069,7 @@ impl Frontend {
     }
 
     pub fn rebuilding_labels(&self) -> bool {
-        self.rebuild.is_some()
+        false
     }
 
     fn check_labels(
@@ -985,6 +1088,11 @@ impl Frontend {
     }
 
     fn poll_label_check(&mut self) {
+        if let Some(rebuild) = &self.rebuild {
+            if rebuild.finished() {
+                self.rebuild = None;
+            }
+        }
         let Some(rx) = &self.stale_check else {
             return;
         };
@@ -998,45 +1106,39 @@ impl Frontend {
             return;
         };
         if !stale.is_empty() {
-            eprintln!("slot: label cache: {} new labels", stale.len());
-            self.rebuild = Some(Rebuild::start(&root, stale));
+            eprintln!(
+                "slot: label cache: warming {} new labels in background",
+                stale.len()
+            );
+            self.rebuild = Some(Rebuild::start_background(&root, stale));
         }
     }
 
-    fn draw_rebuild(&mut self, compositor: &mut Compositor) -> bool {
+    fn poll_mould_shadows(&mut self, compositor: &mut Compositor) {
+        let Some(rx) = &self.mould_shadows else {
+            return;
+        };
+        // Upload a few per frame so frame pacing stays steady while shadows stream in.
+        for _ in 0..4 {
+            match rx.try_recv() {
+                Ok((mould, shadow)) => {
+                    let id = compositor.create_texture(shadow.w, shadow.h, &shadow.rgba);
+                    self.session.app_mut().set_cart_shadow(mould, id);
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => return,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.mould_shadows = None;
+                    return;
+                }
+            }
+        }
+    }
+
+    fn poll_background(&mut self, compositor: &mut Compositor) {
         self.poll_label_check();
         self.poll_ui_faces(compositor);
-        let Some(rebuild) = &self.rebuild else {
-            return false;
-        };
-        if rebuild.finished() {
-            self.rebuild = None;
-            self.last = Instant::now();
-            return false;
-        }
-        let faces = &mut self.rebuild_faces;
-        let title = *faces.title.get_or_insert_with(|| {
-            let f = rebuild_title_face("Caching New Labels");
-            (compositor.create_texture(f.w, f.h, &f.rgba), f.w, f.h)
-        });
-        let done = rebuild.done();
-        if faces.shown != Some(done) {
-            let f = rebuild_count_face(&format!("{done} / {}", rebuild.total()));
-            faces.count_size = (f.w, f.h);
-            upload(compositor, &mut faces.count, f);
-            faces.shown = Some(done);
-        }
-        let screen = RebuildScreen {
-            title: Some(title),
-            count: faces
-                .count
-                .map(|tex| (tex, faces.count_size.0, faces.count_size.1)),
-            fraction: done as f32 / rebuild.total().max(1) as f32,
-        };
-        self.draws.clear();
-        screen.draw(self.session.app().canvas(), &mut self.draws);
-        compositor.draw_list(&self.draws);
-        true
+        self.poll_mould_shadows(compositor);
+        self.poll_screenshot();
     }
 
     pub fn advance(&mut self, input: &mut dyn InputSource) {
@@ -1044,9 +1146,6 @@ impl Frontend {
         let polled = ft::span(ev::INPUT_POLL, 0);
         let events = input.poll(now);
         drop(polled);
-        if self.rebuild.is_some() {
-            return;
-        }
         let fed = ft::span(ev::INPUT_FEED, events.len() as i64);
         self.session
             .set_menu_dpad_display(input.menu_dpad_display());
@@ -1192,11 +1291,6 @@ struct UiFaces {
     quick_carets: [UndoFace; 2],
     quick_legend: [UndoFace; 7],
     quick_legend_light: [UndoFace; 7],
-    sockets: Vec<CartFace>,
-    chips: Vec<CartFace>,
-    blank_chip: CartFace,
-    chip_shadow: CartFace,
-    core_legend: Vec<UndoFace>,
     link_roles: Vec<UndoFace>,
     linked: UndoFace,
     link_legend: Vec<UndoFace>,
@@ -1243,19 +1337,6 @@ impl UiFaces {
             quick_carets: [false, true].map(quick_caret_face),
             quick_legend: quick_legend_faces(footer_ink(false)),
             quick_legend_light: quick_legend_faces(footer_ink(true)),
-            // The picker's board has a socket for each of the GBA cores unslot comes with; the
-            // rest are downloaded, and chosen from a list.
-            sockets: slot_store::Platform::Gba.spec().cores[..slot_ui::SOCKET_U.len()]
-                .iter()
-                .map(|c| socket_face(*c))
-                .collect(),
-            chips: slot_store::Platform::Gba.spec().cores[..slot_ui::SOCKET_U.len()]
-                .iter()
-                .map(|c| chip_face(Some(*c)))
-                .collect(),
-            blank_chip: chip_face(None),
-            chip_shadow: chip_shadow_face(),
-            core_legend: core_button_legends(),
             link_roles: LinkRow::ALL.iter().map(|r| menu_face(r.text())).collect(),
             linked: menu_face("Linked"),
             link_legend: link_legend_faces(footer_ink(false)),
@@ -1357,6 +1438,16 @@ fn sync_clock(app: &mut App, compositor: &mut Compositor, clocks: &mut Clocks) {
             (id, f.w, f.h)
         });
         app.set_cheevo_face(face);
+    }
+    let fps = app.fps_text();
+    if fps != clocks.fps {
+        clocks.fps = fps.clone();
+        let face = fps.map(|line| {
+            let f = slot_ui::fps_face(&line);
+            let id = upload_rgba(compositor, &mut clocks.fps_tex, f.w, f.h, &f.rgba);
+            (id, f.w, f.h)
+        });
+        app.set_fps_face(face);
     }
     let platform_shown = app.slot_text().unwrap_or_default();
     if platform_shown != clocks.platform {
@@ -1748,12 +1839,9 @@ fn sync_about(app: &mut App, compositor: &mut Compositor, state: &mut AboutFace)
     app.set_sticker_face(id);
 }
 
-/// The textures the core picker reuses from one cart to the next, and a UMD's disc and shell.
+/// The textures a UMD's disc and shell reuse from one cart to the next.
 #[derive(Default)]
 struct CoreTextures {
-    interior: Option<TexId>,
-    board: Option<TexId>,
-    lid: Option<TexId>,
     disc: Option<TexId>,
     shell: Option<TexId>,
 }
@@ -1793,29 +1881,6 @@ fn sync_core_picker(
     if faces.platform != *platform || *stem != faces.stem || *built == highlighted {
         return;
     }
-    let interior_id = upload_rgba(
-        compositor,
-        &mut tex.interior,
-        faces.interior.w,
-        faces.interior.h,
-        &faces.interior.rgba,
-    );
-    app.set_core_interior_face(interior_id);
-    let board_id = upload_rgba(
-        compositor,
-        &mut tex.board,
-        faces.board.w,
-        faces.board.h,
-        &faces.board.rgba,
-    );
-    let lid_id = upload_rgba(
-        compositor,
-        &mut tex.lid,
-        faces.lid.w,
-        faces.lid.h,
-        &faces.lid.rgba,
-    );
-    app.set_core_board_faces(board_id, lid_id);
     if let Some(spin) = &faces.spin {
         let disc = upload_rgba(
             compositor,
@@ -1839,6 +1904,221 @@ fn sync_core_picker(
 #[derive(Default)]
 struct TrophySync {
     textures: Option<slot_ui::TrophyTextures>,
+}
+
+fn studio_text_face(text: &str, style: crate::studio_view::Style) -> CartFace {
+    use crate::studio_view::Style;
+    let (px, ink): (f32, [u8; 3]) = match style {
+        Style::Heading => (22.0, [0xff, 0xff, 0xff]),
+        Style::Detail => (15.0, [0xd8, 0xee, 0xe4]),
+        Style::Digit => (28.0, [0xd0, 0xe8, 0xde]),
+        Style::DigitOn => (28.0, [0xff, 0xff, 0xff]),
+    };
+    let Some(font) = slot_ui::text::label_font() else {
+        let f = word_ink(text, ink);
+        return CartFace {
+            rgba: f.rgba,
+            w: f.w,
+            h: f.h,
+        };
+    };
+    let tracking = px * 0.03;
+    let mut adv = 0.0f32;
+    for ch in text.chars() {
+        adv += font.metrics(ch, px).advance_width + tracking;
+    }
+    let w = (adv.ceil() as u32 + 8).max(2);
+    let h = (px * 1.4).ceil() as u32;
+    let layout = slot_ui::text::Layout {
+        lines: vec![text.to_string()],
+        px,
+        tracking,
+    };
+    let mut rgba = vec![0u8; (w * h * 4) as usize];
+    slot_ui::text::draw_left(&mut rgba, w, h, &layout, 2.0, ink);
+    CartFace { rgba, w, h }
+}
+
+fn sync_studio(
+    app: &mut App,
+    compositor: &mut Compositor,
+    worker: &crate::studio_faces::StudioWorker,
+    sync: &mut StudioSync,
+) {
+    for msg in worker.poll() {
+        match msg {
+            crate::studio_faces::WorkerOut::Preview(built) => {
+                let face_tex = upload_rgba(
+                    compositor,
+                    &mut sync.face_tex,
+                    built.face.w,
+                    built.face.h,
+                    &built.face.rgba,
+                );
+                let under = built.under.map(|[int_f, back_f]| {
+                    let i_tex = upload_rgba(
+                        compositor,
+                        &mut sync.under_tex[0],
+                        int_f.w,
+                        int_f.h,
+                        &int_f.rgba,
+                    );
+                    let b_tex = upload_rgba(
+                        compositor,
+                        &mut sync.under_tex[1],
+                        back_f.w,
+                        back_f.h,
+                        &back_f.rgba,
+                    );
+                    [(i_tex, int_f.w, int_f.h), (b_tex, back_f.w, back_f.h)]
+                });
+                app.set_studio_face((face_tex, built.face.w, built.face.h), under);
+            }
+            crate::studio_faces::WorkerOut::Chips(atlas) => {
+                let tex = upload_rgba(
+                    compositor,
+                    &mut sync.chips_tex,
+                    atlas.w,
+                    atlas.h,
+                    &atlas.rgba,
+                );
+                app.set_studio_chips(tex, atlas.w, atlas.h, atlas.cell);
+            }
+        }
+    }
+
+    for (text, style) in app.launch_error_texts() {
+        if !app.has_studio_text(&text, style) {
+            let f = studio_text_face(&text, style);
+            let tex = compositor.create_texture(f.w, f.h, &f.rgba);
+            app.set_studio_text(text, style, (tex, f.w, f.h));
+        }
+    }
+
+    if !app.studio_open() {
+        return;
+    }
+
+    if let Some(title) = app
+        .studio()
+        .map(|s| crate::studio_browser::ellipsize(&slot_ui::label_text(&s.cart), 34))
+    {
+        if !app.has_studio_text(&title, crate::studio_view::Style::Heading) {
+            let f = studio_text_face(&title, crate::studio_view::Style::Heading);
+            let tex = compositor.create_texture(f.w, f.h, &f.rgba);
+            app.set_studio_text(title, crate::studio_view::Style::Heading, (tex, f.w, f.h));
+        }
+    }
+
+    let session = app.studio_session();
+    if sync.session != session {
+        sync.session = session;
+        sync.gen_sent = 0;
+        if let Some(s) = app.studio() {
+            worker.chips(s.cart.clone(), s.current_shell().colour, s.current_ground());
+        }
+    }
+
+    if let Some(job) = app.studio_preview_job() {
+        if job.gen != sync.gen_sent {
+            sync.gen_sent = job.gen;
+            worker.preview(job);
+        }
+    }
+
+    if let Some(v) = app.studio_view() {
+        for item in v.items {
+            if let crate::studio_view::Item::Text { text, style, .. } = item {
+                if !app.has_studio_text(&text, style) {
+                    let f = studio_text_face(&text, style);
+                    let tex = compositor.create_texture(f.w, f.h, &f.rgba);
+                    app.set_studio_text(text, style, (tex, f.w, f.h));
+                }
+            }
+        }
+    }
+
+    if let Some(legends) = app.studio().map(|s| s.legends()) {
+        for legend in legends {
+            if !app.has_studio_legend(legend) {
+                let (key, label) = crate::studio_view::legend_label(legend);
+                let f = if key.is_empty() {
+                    arrows_hint_face(label)
+                } else {
+                    hint_face(key, label)
+                };
+                let tex = compositor.create_texture(f.w, f.h, &f.rgba);
+                app.set_studio_legend(legend, (tex, f.w, f.h));
+            }
+        }
+    }
+}
+
+fn sync_studio_browser(
+    app: &mut App,
+    compositor: &mut Compositor,
+    worker: &mut crate::studio_browser::BrowserFaceWorker,
+) {
+    const MAX_BROWSER_FACES: usize = 48;
+    const MAX_BROWSER_TEXTS: usize = 128;
+
+    for key in app.take_browser_invalidated() {
+        worker.invalidate(&key);
+    }
+
+    let wanted = app.browser_wanted_carts();
+    let keep: std::collections::HashSet<(Console, String)> = wanted
+        .iter()
+        .map(|c| (c.platform, c.stem.clone()))
+        .collect();
+
+    for (key, face) in worker.poll() {
+        let tex = if let Some(&(existing, _, _, _)) = app.browser_faces_map().get(&key) {
+            compositor.update_texture(existing, face.w, face.h, &face.rgba);
+            existing
+        } else if let Some(reused) = app.evict_oldest_browser_face(&keep, MAX_BROWSER_FACES) {
+            compositor.update_texture(reused, face.w, face.h, &face.rgba);
+            reused
+        } else {
+            compositor.create_texture(face.w, face.h, &face.rgba)
+        };
+        app.set_browser_face(key, tex, face.w, face.h);
+    }
+
+    if app.studio_browser().is_none() {
+        return;
+    }
+
+    worker.request(wanted, app.browser_faces_map());
+
+    if let Some(v) = app.browser_view() {
+        for item in v.items {
+            if let crate::studio_browser::BrowserItem::Text { text, style, .. } = item {
+                if !app.has_browser_text(&text, style) {
+                    let f = studio_text_face(&text, style);
+                    let tex = if let Some(reused) = app.evict_oldest_browser_text(MAX_BROWSER_TEXTS)
+                    {
+                        compositor.update_texture(reused, f.w, f.h, &f.rgba);
+                        reused
+                    } else {
+                        compositor.create_texture(f.w, f.h, &f.rgba)
+                    };
+                    app.set_browser_text(text, style, tex, f.w, f.h);
+                }
+            }
+        }
+    }
+
+    if let Some(legends) = app.studio_browser().map(|b| b.legends()) {
+        for legend in legends {
+            if !app.has_browser_legend(legend) {
+                let (key, label) = legend.key_label();
+                let f = hint_face(key, label);
+                let tex = compositor.create_texture(f.w, f.h, &f.rgba);
+                app.set_browser_legend(legend, (tex, f.w, f.h));
+            }
+        }
+    }
 }
 
 fn sync_trophies(app: &mut App, compositor: &mut Compositor, state: &mut TrophySync) {
@@ -2097,7 +2377,7 @@ mod tests {
             cart(Console::PlayStation, "Final Fantasy Tactics"),
             cart(Console::Psp, "Final Fantasy Tactics"),
         ]);
-        let builder = FaceBuilder::spawn();
+        let builder = FaceBuilder::spawn(std::path::PathBuf::new());
         let mut asked = None;
         let mut built = None;
 

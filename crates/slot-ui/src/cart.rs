@@ -299,15 +299,24 @@ pub fn has_real_media(platform: Platform) -> bool {
     )
 }
 
-/// The picture of the game's real cart, drawn whole in place of the modelled one, when the
-/// scraper found one: `Renders/<the label's name>` beside its label.
-pub fn render_of(cart: &Cart) -> Option<PathBuf> {
+/// The picture of the game's real cart on disk (`Renders/<the label's name>`), ignoring whether
+/// a custom shell choice has overridden it for display.
+pub fn raw_render_of(cart: &Cart) -> Option<PathBuf> {
     if !has_real_media(cart.platform) {
         return None;
     }
     let label = cart.label.as_deref()?;
     let path = label.parent()?.join(RENDERS).join(label.file_name()?);
     path.is_file().then_some(path)
+}
+
+/// The picture of the game's real cart, drawn whole in place of the modelled one, when the
+/// scraper found one and the player has not chosen a custom shell in Cart Studio.
+pub fn render_of(cart: &Cart) -> Option<PathBuf> {
+    if cart.shell.is_some() {
+        return None;
+    }
+    raw_render_of(cart)
 }
 
 /// The size of a cart's face: its mould's, or for a picture of the real cart, the picture fitted
@@ -338,6 +347,29 @@ pub fn seated_size((w, h): (u32, u32)) -> (u32, u32) {
 pub fn label_size(cart: &Cart) -> (u32, u32) {
     let (_, _, lw, lh) = spec(mould_of(cart)).label;
     (lw, lh)
+}
+
+pub fn mould_size(mould: Mould) -> (u32, u32) {
+    let s = spec(mould);
+    (s.w, s.h)
+}
+
+pub fn label_box(mould: Mould) -> (u32, u32, u32, u32) {
+    spec(mould).label
+}
+
+/// A cart's modelled shell with no label pasted on it, clipped to its silhouette.
+pub fn bare_face(cart: &Cart) -> CartFace {
+    let s = spec(mould_of(cart));
+    let mut face = shell_face(&s, &shell_for(cart));
+    clip_to_silhouette(&s, &mut face);
+    face
+}
+
+/// The generated text label for `cart` on a custom RGB ground colour.
+pub fn generated_label_colored(cart: &Cart, bg: [u8; 3]) -> Vec<u8> {
+    let s = spec(mould_of(cart));
+    generated_label_with(&s, &label_text(cart), bg)
 }
 
 pub fn cart_face_with(cart: &Cart, art: Option<Vec<u8>>) -> CartFace {
@@ -683,8 +715,11 @@ fn lerp(a: [u8; 3], b: [u8; 3], num: u32, den: u32) -> [u8; 3] {
 }
 
 fn generated_label(s: &Spec, title: &str) -> Vec<u8> {
+    generated_label_with(s, title, label_colour(title))
+}
+
+fn generated_label_with(s: &Spec, title: &str, bg: [u8; 3]) -> Vec<u8> {
     let (_, _, lw, lh) = s.label;
-    let bg = label_colour(title);
     let mut rgba = Vec::with_capacity((lw * lh * 4) as usize);
     for _ in 0..lw * lh {
         rgba.extend_from_slice(&[bg[0], bg[1], bg[2], 255]);

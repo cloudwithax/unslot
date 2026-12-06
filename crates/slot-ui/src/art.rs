@@ -53,8 +53,9 @@ pub fn contain(path: &Path, w: u32, h: u32) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// Whether a picture is a cutout, its edge all but clear, as a render of a whole cart is; not a
-/// scan or a photo with its ground left in.
+/// Whether a picture is a cutout rather than an opaque rectangle (a scan or photo with its ground
+/// left in). ScreenScraper `support-2D` cartridge renders are often cropped tightly to the flat
+/// sides of the shell, leaving only rounded/notched corners or tapered edges transparent.
 pub fn is_cutout(bytes: &[u8]) -> bool {
     let Some((px, w, h)) = decode_bytes(bytes) else {
         return false;
@@ -62,15 +63,23 @@ pub fn is_cutout(bytes: &[u8]) -> bool {
     if w < 2 || h < 2 {
         return false;
     }
+    let is_clear = |x: u32, y: u32| px[((y * w + x) * 4 + 3) as usize] < CLEAR_BELOW;
+    let clear_corners = [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)]
+        .into_iter()
+        .filter(|&(x, y)| is_clear(x, y))
+        .count();
+    if clear_corners >= 2 {
+        return true;
+    }
     let edge = (0..w)
         .flat_map(|x| [(x, 0), (x, h - 1)])
         .chain((1..h - 1).flat_map(|y| [(0, y), (w - 1, y)]));
     let (mut clear, mut all) = (0usize, 0usize);
     for (x, y) in edge {
         all += 1;
-        clear += usize::from(px[((y * w + x) * 4 + 3) as usize] < CLEAR_BELOW);
+        clear += usize::from(is_clear(x, y));
     }
-    clear * 20 >= all * 19
+    clear * 20 >= all
 }
 
 pub(crate) fn cover_rgba(src: &[u8], sw: u32, sh: u32, w: u32, h: u32) -> Option<Vec<u8>> {

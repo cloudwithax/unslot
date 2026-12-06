@@ -23,6 +23,8 @@ pub fn info(app: &App) -> AboutInfo {
         "a133p" => first_line(TRIMUI_VERSION),
         _ => None,
     };
+    let (pw, ph) = app.panel();
+    let display = (pw > 0 && ph > 0).then(|| format!("{pw}x{ph}"));
     AboutInfo {
         version: version(app.root()),
         device: device(
@@ -43,7 +45,34 @@ pub fn info(app: &App) -> AboutInfo {
             used: s.used,
             total: s.total,
         }),
+        display,
+        ram: ram_label(),
+        uptime: uptime_label(),
     }
+}
+
+fn ram_label() -> Option<String> {
+    let text = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let kb = text.lines().find_map(|l| {
+        let rest = l.strip_prefix("MemTotal:")?.trim();
+        rest.split_whitespace().next()?.parse::<u64>().ok()
+    })?;
+    Some(format!("{} RAM", slot_ui::size_label(kb * 1024)))
+}
+
+fn uptime_label() -> Option<String> {
+    let text = std::fs::read_to_string("/proc/uptime").ok()?;
+    let secs: u64 = slot_power::uptime_seconds(&text)?.parse().ok()?;
+    let mins = secs / 60;
+    let hours = mins / 60;
+    let days = hours / 24;
+    Some(if days > 0 {
+        format!("UP {days}d {}h", hours % 24)
+    } else if hours > 0 {
+        format!("UP {hours}h {}m", mins % 60)
+    } else {
+        format!("UP {}m", mins.max(1))
+    })
 }
 
 /// The release that put System on the card, else the version this build was made as.

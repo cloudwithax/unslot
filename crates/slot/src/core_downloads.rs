@@ -214,39 +214,43 @@ fn work(
                     v.downloading = Some((core, 0));
                     v.error = None;
                 });
-                let list = match &listed {
-                    Some(l) => Ok(l.clone()),
-                    None => read_list(&mut *backend),
-                };
-                if let Ok(l) = &list {
-                    listed = Some(l.clone());
-                }
-                let fetched = list.and_then(|list| {
-                    let l = list
-                        .into_iter()
-                        .find(|l| l.core == core)
-                        .ok_or(format!("{} is not in unslot's cores", core.text()))?;
-                    let size = l.size.max(1);
-                    std::fs::create_dir_all(root.join(CORES_DIR)).map_err(|e| e.to_string())?;
-                    backend.fetch(
-                        &url(&core.file_name()),
-                        &l.sha256,
-                        &path(&root, core),
-                        &mut |bytes| {
-                            let pct = (bytes.saturating_mul(100) / size).min(99) as u8;
-                            set(&mut |v| v.downloading = Some((core, pct)));
-                        },
-                    )?;
-                    // libretro builds its cores for the H700's firmware; one that will not load
-                    // on this one is not kept, rather than failing each game it is picked for.
-                    if let Some(missing) = missing_here(&path(&root, core)) {
-                        let _ = std::fs::remove_file(path(&root, core));
-                        return Err(format!(
-                            "needs {missing}, which this handheld's firmware does not have"
-                        ));
+                let fetched = if core.github_release().is_some() {
+                    crate::custom_cores::install_builtin_github_core(&root, core)
+                } else {
+                    let list = match &listed {
+                        Some(l) => Ok(l.clone()),
+                        None => read_list(&mut *backend),
+                    };
+                    if let Ok(l) = &list {
+                        listed = Some(l.clone());
                     }
-                    Ok(l.sha256)
-                });
+                    list.and_then(|list| {
+                        let l = list
+                            .into_iter()
+                            .find(|l| l.core == core)
+                            .ok_or(format!("{} is not in unslot's cores", core.text()))?;
+                        let size = l.size.max(1);
+                        std::fs::create_dir_all(root.join(CORES_DIR)).map_err(|e| e.to_string())?;
+                        backend.fetch(
+                            &url(&core.file_name()),
+                            &l.sha256,
+                            &path(&root, core),
+                            &mut |bytes| {
+                                let pct = (bytes.saturating_mul(100) / size).min(99) as u8;
+                                set(&mut |v| v.downloading = Some((core, pct)));
+                            },
+                        )?;
+                        // libretro builds its cores for the H700's firmware; one that will not load
+                        // on this one is not kept, rather than failing each game it is picked for.
+                        if let Some(missing) = missing_here(&path(&root, core)) {
+                            let _ = std::fs::remove_file(path(&root, core));
+                            return Err(format!(
+                                "needs {missing}, which this handheld's firmware does not have"
+                            ));
+                        }
+                        Ok(l.sha256)
+                    })
+                };
                 if let Err(e) = &fetched {
                     eprintln!("slot: cores: {}: {e}", core.as_str());
                 }
@@ -276,7 +280,7 @@ fn work(
 }
 
 /// What a core needs that this firmware does not have, by the loader's own check, or none.
-fn missing_here(lib: &Path) -> Option<String> {
+pub(crate) fn missing_here(lib: &Path) -> Option<String> {
     #[cfg(feature = "device")]
     let text = {
         let out = std::process::Command::new("/lib/ld-linux-aarch64.so.1")
@@ -380,7 +384,7 @@ mod tests {
             .collect();
         let downloaded: Vec<&str> = Core::ALL
             .into_iter()
-            .filter(|c| c.download_only())
+            .filter(|c| c.download_only() && c.github_release().is_none())
             .map(|c| c.as_str())
             .collect();
         assert_eq!(named, downloaded);

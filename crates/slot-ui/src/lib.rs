@@ -1,7 +1,7 @@
 mod about;
 pub use about::{
-    about_face, about_rect, about_rows, battery_label, draw_about, size_label, sticker_rect,
-    AboutInfo, Storage, ABOUT_H, ABOUT_W,
+    about_face, about_rect, about_rows, battery_label, draw_about, draw_flipping_sticker,
+    size_label, sticker_rect, AboutInfo, Storage, ABOUT_H, ABOUT_W,
 };
 mod app_pages;
 pub use app_pages::{
@@ -34,6 +34,7 @@ mod link_art;
 mod list_page;
 mod media;
 mod page;
+pub mod palette;
 mod pico8_strip;
 mod picture_page;
 mod plate;
@@ -70,12 +71,13 @@ pub use board::{
     SLIDE_SHARE, SLIDE_UP, SOCKET_H, SOCKET_U, SOCKET_V, SOCKET_W, TURN_PAD,
 };
 pub use cart::{
-    cart_backing, cart_box, cart_face, cart_face_with, cart_interior, clean_label, face_size,
-    gb_label_panel, gb_shell_of, has_real_media, is_clear, label_colour, label_panel, label_size,
-    label_tags, label_text, mould_of, mould_shadow, neutral_shell, render_of, seated_box,
-    seated_size, shows_interior, CartFace, CART_H, CART_W, GBC_LABEL_H, GBC_LABEL_W, GBC_LABEL_X,
-    GBC_LABEL_Y, GB_CART_H, GB_CART_W, GB_LABEL_H, GB_LABEL_W, GB_LABEL_X, GB_LABEL_Y, LABEL_H,
-    LABEL_W, LABEL_WELL, LABEL_X, LABEL_Y, RENDERS,
+    bare_face, cart_backing, cart_box, cart_face, cart_face_with, cart_interior, clean_label,
+    face_size, gb_label_panel, gb_shell_of, generated_label_colored, has_real_media, is_clear,
+    label_box, label_colour, label_panel, label_size, label_tags, label_text, mould_of,
+    mould_shadow, mould_size, neutral_shell, raw_render_of, render_of, seated_box, seated_size,
+    shows_interior, CartFace, CART_H, CART_W, GBC_LABEL_H, GBC_LABEL_W, GBC_LABEL_X, GBC_LABEL_Y,
+    GB_CART_H, GB_CART_W, GB_LABEL_H, GB_LABEL_W, GB_LABEL_X, GB_LABEL_Y, LABEL_H, LABEL_W,
+    LABEL_WELL, LABEL_X, LABEL_Y, RENDERS,
 };
 pub use clock::{
     clock_label, date_time, date_time_text, hhmm, set_clock_hint_face, time_text, ClockPicker,
@@ -118,13 +120,16 @@ pub use polaroids::{photo_face, PhotoFace, Polaroids, DOT, LEGEND, PHOTO_H, PHOT
 pub use power_menu::{menu_face, PowerChoice, MENU_PAD};
 pub use qr_page::QrPage;
 pub use quick_menu::{
-    core_button_legends, draw_menu_ground, link_button_legends, quick_caret_face, quick_label_face,
-    quick_legend_faces, quick_pointer_face, quick_row_top, quick_row_top_at, value_face, QuickMenu,
-    QuickMenuFaces, QuickRow, QuickValue, QUICK_EDGE, QUICK_LABEL_X, QUICK_PITCH, QUICK_ROWS_MAX,
+    draw_menu_ground, link_button_legends, quick_caret_face, quick_label_face, quick_legend_faces,
+    quick_pointer_face, quick_row_top, quick_row_top_at, value_face, QuickMenu, QuickMenuFaces,
+    QuickRow, QuickValue, QUICK_EDGE, QUICK_LABEL_X, QUICK_PITCH, QUICK_ROWS_MAX,
 };
 pub use rebuild::{rebuild_count_face, rebuild_title_face, RebuildScreen};
 pub use refusal::Refusal;
-pub use scraped::{box_hue, hue_of, scraped_label};
+pub use scraped::{
+    box_hue, hue_of, label_tag, label_tag_bytes, pale_for, scraped_label,
+    scraped_label_with_ground, text_label_png, LabelTag,
+};
 pub use shelf::{
     foot_y, repeat_gap, rest_y, CartPlacement, Shelf, REPEAT_DELAY_MS, STAR_INK, STAR_SCALE,
 };
@@ -144,7 +149,7 @@ pub use sticker::{
     FORK, HOME, ORIGIN, STICKER_H, STICKER_W,
 };
 pub use text_page::{wrap as wrap_text, TextPage, TEXT_LINES, TEXT_PX, TEXT_W};
-pub use toast::{line_toast_face, toast_box, toast_face, toast_rect, Toast};
+pub use toast::{fps_face, line_toast_face, toast_box, toast_face, toast_rect, Toast};
 pub use trophies::{
     beam_rgba, draw_trophy_carousel, draw_trophy_ground, draw_trophy_strip, spotlight_rgba,
     trophy_assets, trophy_badge_over, trophy_strip_row, StripTrophy, TrophyAssets, TrophyBadge,

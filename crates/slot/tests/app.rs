@@ -4,7 +4,7 @@ use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use slot::app::{App, Phase, EJECT_S, INSERT_S, SEATED_AT};
+use slot::app::{App, PageModel, Phase, EJECT_S, INSERT_S, SEATED_AT};
 use slot::audio::Sfx;
 use slot::emu::{EmuHandle, Speed};
 use slot::session::Session;
@@ -13,11 +13,7 @@ use slot_gfx::WHOLE_TEXTURE;
 use slot_input::{Action, Btn, RawEvent};
 use slot_retro::ButtonMask;
 use slot_store::{write_slot_state, Cart, Core, Platform, SlotState};
-use slot_ui::{
-    board_at, board_in, grown, lid_at, lid_from, on_board, opening, shelf_cart_at, Canvas, Draw,
-    Icon, Placed, TexId, BOARD_W, CART_H, CART_W, CHIP_H, CHIP_U, CHIP_V, CHIP_W, HINT_EDGE,
-    LID_TURN, MOUTH_H, OUT_H, OUT_W, SLIDE_UP, SOCKET_H, SOCKET_U, SOCKET_V, SOCKET_W, TURN_PAD,
-};
+use slot_ui::{opening, Draw, Icon, TexId, CART_H, CART_W, OUT_H, OUT_W};
 
 fn play(a: &mut App) {
     a.apply(Action::GbaDown(Btn::A));
@@ -361,6 +357,38 @@ fn a_cart_that_fails_to_load_returns_to_the_shelf() {
         a.update(1.0 / 60.0);
     }
     assert!(matches!(a.phase(), Phase::Shelf));
+}
+
+#[test]
+fn a_cart_that_fails_to_load_says_why_until_a_button_is_pressed() {
+    let mut a = app_with_carts(&["Broken"]);
+    a.apply(Action::Insert);
+    a.on_core_failed();
+    a.launch_failed("The core crashed".into());
+    for _ in 0..120 {
+        a.update(1.0 / 60.0);
+    }
+    assert!(matches!(a.phase(), Phase::Shelf));
+    assert_eq!(
+        a.launch_error().map(|(_, why)| why.as_str()),
+        Some("The core crashed")
+    );
+    let texts: Vec<String> = a.launch_error_texts().into_iter().map(|(t, _)| t).collect();
+    assert!(texts.iter().any(|t| t == "The core crashed"), "{texts:?}");
+
+    a.apply(Action::GbaDown(Btn::A));
+    assert!(a.launch_error().is_none(), "the press did not clear it");
+    assert!(
+        matches!(a.phase(), Phase::Shelf),
+        "the press that cleared it also started the game"
+    );
+}
+
+#[test]
+fn a_failure_is_only_said_for_a_cart_on_its_way_out() {
+    let mut a = app_with_carts(&["Fine"]);
+    a.launch_failed("The core crashed".into());
+    assert!(a.launch_error().is_none());
 }
 
 #[test]
@@ -915,385 +943,38 @@ fn booted_on_shelf(d: tempfile::TempDir) -> (tempfile::TempDir, App) {
     (d, app)
 }
 
-fn let_it_close(app: &mut App) {
-    app.update(0.4);
-}
-
-fn let_it_hop(app: &mut App) {
-    app.update(0.25);
-}
-
-fn start_on(mut pressed: App, mut untouched: App) -> (Option<Core>, f32, bool) {
-    fake_picker_faces(&mut pressed);
-    fake_picker_faces(&mut untouched);
-    pressed.apply(Action::GbaDown(Btn::Start));
-    let_it_hop(&mut pressed);
-    let_it_hop(&mut untouched);
-    let moved = frame(&pressed) != frame(&untouched);
-    (pressed.core_picker(), pressed.shelf_shake(), moved)
-}
-
 #[test]
-fn start_opens_no_picker_on_a_system_with_one_core() {
-    let (_d, ws) = booted_on_shelf(common::tmp_root_with_ws_carts(&["Gunpey", "Zzz"]));
-    let (_twin, ws_twin) = booted_on_shelf(common::tmp_root_with_ws_carts(&["Gunpey", "Zzz"]));
-    let (picker, shake, moved) = start_on(ws, ws_twin);
-    assert_eq!(picker, None, "a WonderSwan cart opened the GBA picker");
-    assert_eq!(
-        shake, 0.0,
-        "START on a WonderSwan cart was answered with a refusal shake"
+fn start_opens_the_core_list_and_nothing_on_a_system_with_one_core() {
+    let (_d, mut ws) = booted_on_shelf(common::tmp_root_with_ws_carts(&["Gunpey", "Zzz"]));
+    ws.apply(Action::GbaDown(Btn::Start));
+    assert!(
+        matches!(ws.phase(), Phase::Shelf),
+        "START on a one-core WonderSwan cart left the shelf: {:?}",
+        ws.phase()
     );
-    assert!(!moved, "START changed what the shelf draws");
+    assert_eq!(ws.shelf_shake(), 0.0, "START on a WonderSwan cart shook");
 
     let (_d, mut gb) = on_shelf_gb(&["Tetris", "Zzz"]);
     gb.apply(Action::GbaDown(Btn::Start));
-    assert_eq!(
-        gb.core_picker(),
-        None,
-        "a Game Boy cart opened the GBA picker"
-    );
     assert!(
         matches!(gb.phase(), Phase::Cores { .. }),
         "a Game Boy cart's cores are a list: {:?}",
         gb.phase()
     );
 
-    let (_d, gba) = on_shelf(&["Emerald", "Zzz"]);
-    let (_twin, gba_twin) = on_shelf(&["Emerald", "Zzz"]);
-    let (picker, _, moved) = start_on(gba, gba_twin);
-    assert_eq!(picker, Some(Core::Mgba), "START stopped opening the picker");
-    assert!(moved, "the picker opened and the shelf drew the same frame");
-}
-
-#[test]
-fn start_on_the_shelf_opens_the_core_picker_on_the_carts_current_core() {
-    let (d, mut app) = on_shelf(&["Emerald", "Zzz"]);
-    assert_eq!(app.selected_stem(), Some("Emerald"));
-
-    app.apply(Action::GbaDown(Btn::Start));
-    assert_eq!(
-        app.core_picker(),
-        Some(Core::Mgba),
-        "a cart with no line of its own runs the default core"
-    );
-    app.apply(Action::GbaDown(Btn::B));
-    let_it_close(&mut app);
-
-    slot_store::write_selected_core(d.path(), "Emerald", Core::Gpsp).unwrap();
-    app.apply(Action::GbaDown(Btn::Start));
-    assert_eq!(
-        app.core_picker(),
-        Some(Core::Gpsp),
-        "the chip should start in the core the cart already uses"
-    );
-}
-
-#[test]
-fn choosing_a_core_writes_it_and_closes() {
-    let (d, mut app) = on_shelf(&["Emerald", "Zzz"]);
-    fake_picker_faces(&mut app);
-    app.apply(Action::GbaDown(Btn::Start));
-    app.apply(Action::GbaDown(Btn::Right));
-    app.apply(Action::GbaDown(Btn::A));
-
-    assert_eq!(slot_store::core_for(d.path(), "Emerald"), Core::Gpsp);
-    assert_eq!(
-        slot_store::core_for(d.path(), "Zzz"),
-        Core::Mgba,
-        "the choice landed on a cart the shelf was not on"
-    );
-    let_it_close(&mut app);
-    assert_eq!(
-        app.core_picker(),
-        None,
-        "the picker stayed open after a choice"
-    );
-}
-
-#[test]
-fn y_on_the_board_sets_the_core_for_every_gba_game() {
-    let (d, mut app) = on_shelf(&["Emerald", "Zzz"]);
-    fake_picker_faces(&mut app);
-    slot_store::write_selected_core(d.path(), "Emerald", Core::Mgba).unwrap();
-    app.apply(Action::GbaDown(Btn::Start));
-    app.apply(Action::GbaDown(Btn::Right));
-    let_it_hop(&mut app);
-    app.apply(Action::GbaDown(Btn::Y));
-    let_it_close(&mut app);
-
-    assert_eq!(app.core_picker(), None);
-    assert_eq!(
-        slot_store::core_for_system(d.path(), Platform::Gba),
-        Core::Gpsp
-    );
-    for stem in ["Emerald", "Zzz"] {
-        assert_eq!(
-            slot_store::core_for_platform(d.path(), stem, Platform::Gba),
-            Core::Gpsp,
-            "{stem} did not follow the system"
-        );
-    }
-
-    app.apply(Action::GbaDown(Btn::Start));
-    assert_eq!(
-        app.core_picker(),
-        Some(Core::Gpsp),
-        "the chip should start in the system's core"
-    );
-}
-
-#[test]
-fn b_closes_the_picker_without_writing() {
-    let (d, mut app) = on_shelf(&["Emerald", "Zzz"]);
-    fake_picker_faces(&mut app);
-    app.apply(Action::GbaDown(Btn::Start));
-    app.apply(Action::GbaDown(Btn::Right));
-    app.apply(Action::GbaDown(Btn::B));
-    let_it_close(&mut app);
-
-    assert_eq!(app.core_picker(), None);
-    assert_eq!(
-        slot_store::core_for(d.path(), "Emerald"),
-        Core::Mgba,
-        "backing out of the picker still changed the cart"
-    );
-}
-
-#[test]
-fn the_chip_goes_where_the_arrow_points_and_does_not_wrap() {
-    let (_d, mut app) = on_shelf(&["Emerald", "Zzz"]);
-    fake_picker_faces(&mut app);
-    app.apply(Action::GbaDown(Btn::Start));
-
-    app.apply(Action::GbaDown(Btn::Left));
-    assert_eq!(
-        app.core_picker(),
-        Some(Core::Mgba),
-        "left from mGBA wrapped round"
-    );
-    assert_ne!(
-        app.core_picker_chip().unwrap().shake,
-        0.0,
-        "a press toward the chip's own socket went unanswered"
-    );
-    assert_eq!(
-        app.shelf_shake(),
-        0.0,
-        "the shelf shook as well as the chip"
-    );
-
-    app.apply(Action::GbaDown(Btn::Right));
-    assert_eq!(app.core_picker(), Some(Core::Gpsp));
-    let_it_hop(&mut app);
-    app.apply(Action::GbaDown(Btn::Right));
-    assert_eq!(
-        app.core_picker(),
-        Some(Core::Gpsp),
-        "right from gpSP wrapped round"
-    );
-}
-
-#[test]
-fn a_shelf_refusal_does_not_shake_once_the_picker_takes_over() {
-    let (_d, mut app) = on_shelf(&["Emerald", "Zzz"]);
-    app.refuse();
-    app.apply(Action::GbaDown(Btn::Start));
-    assert_eq!(
-        app.shelf_shake(),
-        0.0,
-        "the shelf shook under an open picker"
-    );
-}
-
-#[test]
-fn back_mid_hop_turns_round_and_onward_does_nothing() {
-    let (_d, mut app) = on_shelf(&["Emerald", "Zzz"]);
-    fake_picker_faces(&mut app);
-    app.apply(Action::GbaDown(Btn::Start));
-    app.apply(Action::GbaDown(Btn::Right));
-    app.update(0.05);
-
-    app.apply(Action::GbaDown(Btn::Right));
-    assert_eq!(app.core_picker(), Some(Core::Gpsp));
-    assert_eq!(
-        app.core_picker_chip().unwrap().shake,
-        0.0,
-        "onward mid-hop was refused"
-    );
-
-    app.apply(Action::GbaDown(Btn::Left));
-    assert_eq!(
-        app.core_picker(),
-        Some(Core::Mgba),
-        "back mid-hop did not turn the chip round"
-    );
-}
-
-#[test]
-fn a_mid_hop_writes_where_the_chip_is_heading() {
-    let (d, mut app) = on_shelf(&["Emerald", "Zzz"]);
-    fake_picker_faces(&mut app);
-    app.apply(Action::GbaDown(Btn::Start));
-    app.apply(Action::GbaDown(Btn::Right));
-    app.update(0.05);
-    app.apply(Action::GbaDown(Btn::A));
-    assert_eq!(slot_store::core_for(d.path(), "Emerald"), Core::Gpsp);
-}
-
-#[test]
-fn the_a_that_saved_does_not_start_the_cart() {
-    let (_d, mut app) = on_shelf(&["Emerald", "Zzz"]);
-    app.apply(Action::GbaDown(Btn::Start));
-    app.apply(Action::GbaDown(Btn::Right));
-    app.apply(Action::GbaDown(Btn::A));
-    let_it_close(&mut app);
-    assert_eq!(app.core_picker(), None);
-
-    app.apply(Action::GbaUp(Btn::A));
+    // The GBA lists every core it has, armGBA among them, the same as every other system.
+    let (_d, mut gba) = on_shelf(&["Emerald", "Zzz"]);
+    gba.apply(Action::GbaDown(Btn::Start));
     assert!(
-        matches!(app.phase(), Phase::Shelf),
-        "releasing the A that saved inserted the cart: {:?}",
-        app.phase()
+        matches!(gba.phase(), Phase::Cores { .. }),
+        "a GBA cart's cores are a list: {:?}",
+        gba.phase()
     );
-}
-
-#[test]
-fn presses_during_the_close_and_keys_the_picker_does_not_use_do_nothing() {
-    let (d, mut app) = on_shelf(&["Emerald", "Zzz"]);
-    fake_picker_faces(&mut app);
-    app.apply(Action::GbaDown(Btn::Start));
-    for key in [Btn::Up, Btn::Down, Btn::Start, Btn::Select] {
-        app.apply(Action::GbaDown(key));
-        assert_eq!(
-            app.core_picker(),
-            Some(Core::Mgba),
-            "{key:?} moved the chip"
-        );
-    }
-
-    app.apply(Action::GbaDown(Btn::B));
-    app.apply(Action::GbaDown(Btn::Right));
-    app.apply(Action::GbaDown(Btn::A));
-    let_it_close(&mut app);
-    assert_eq!(app.core_picker(), None);
-    assert_eq!(
-        slot_store::core_for(d.path(), "Emerald"),
-        Core::Mgba,
-        "a press during the close wrote a core"
-    );
-}
-
-#[test]
-fn shutting_the_lid_closes_the_picker_without_writing() {
-    let (d, mut app) = on_shelf(&["Emerald", "Zzz"]);
-    fake_picker_faces(&mut app);
-    app.apply(Action::GbaDown(Btn::Start));
-    app.apply(Action::GbaDown(Btn::Right));
-    app.apply(Action::LidClose);
-    assert_eq!(app.core_picker(), None, "the picker survived the lid");
-    assert_eq!(slot_store::core_for(d.path(), "Emerald"), Core::Mgba);
-}
-
-#[test]
-fn the_picker_swallows_the_shelf_arrows() {
-    let (_d, mut app) = on_shelf(&["Emerald", "Metroid Fusion"]);
-    app.apply(Action::GbaDown(Btn::Start));
-    app.apply(Action::GbaDown(Btn::Right));
-    app.apply(Action::GbaDown(Btn::B));
-    assert_eq!(
-        app.selected_stem(),
-        Some("Emerald"),
-        "the shelf moved underneath an open picker"
-    );
-}
-
-#[test]
-fn opening_the_picker_lets_go_of_a_play_hold_already_armed() {
-    let (_d, mut app) = on_shelf(&["Emerald", "Zzz"]);
-    app.apply(Action::GbaDown(Btn::A));
-    app.apply(Action::GbaDown(Btn::Start));
-    app.apply(Action::GbaUp(Btn::A));
-    app.update(0.6);
-    assert!(
-        matches!(app.phase(), Phase::Shelf),
-        "the held A inserted the cart under the open picker: {:?}",
-        app.phase()
-    );
-}
-
-#[test]
-fn opening_the_picker_lets_go_of_a_direction_still_held() {
-    let (_d, mut app) = on_shelf(&["Emerald", "Metroid Fusion", "Zzz"]);
-    app.apply(Action::GbaDown(Btn::Right));
-    app.apply(Action::GbaDown(Btn::Start));
-    app.update(0.6);
-    assert_eq!(
-        app.selected_stem(),
-        Some("Metroid Fusion"),
-        "the shelf moved underneath the open picker"
-    );
-}
-
-#[test]
-fn the_picker_does_not_open_on_an_empty_shelf() {
-    let (_d, mut app) = on_shelf(&[]);
-    app.apply(Action::GbaDown(Btn::Start));
-    assert_eq!(app.core_picker(), None);
-}
-
-#[test]
-fn select_on_the_shelf_leaves_the_picker_shut_so_it_can_still_chord() {
-    let (_d, mut app) = on_shelf(&["Emerald", "Zzz"]);
-
-    app.apply(Action::GbaDown(Btn::Select));
-    assert_eq!(
-        app.core_picker(),
-        None,
-        "SELECT must stay free for brightness and blue light on the shelf"
-    );
-}
-
-struct PickerFaces {
-    board: TexId,
-    lid: TexId,
-    sockets: [TexId; 2],
-    chips: [TexId; 2],
-    blank: TexId,
-    shadow: TexId,
-    legend: [(TexId, u32); 4],
-}
-
-fn fake_boot_faces(app: &mut App) -> PickerFaces {
-    let id = TexId::from_raw;
-    let f = PickerFaces {
-        board: id(900),
-        lid: id(901),
-        sockets: [id(902), id(903)],
-        chips: [id(904), id(905)],
-        blank: id(906),
-        shadow: id(907),
-        legend: [(id(908), 60), (id(909), 90), (id(910), 80), (id(911), 70)],
+    let Some(PageModel::List(page)) = gba.page_model() else {
+        panic!("the GBA core list is not a list page");
     };
-    app.set_core_part_faces(f.sockets.to_vec(), f.chips.to_vec(), f.blank, f.shadow);
-    app.set_core_legend_faces(f.legend.to_vec());
-    f
-}
-
-fn fake_picker_faces(app: &mut App) -> PickerFaces {
-    let f = fake_boot_faces(app);
-    app.set_core_board_faces(f.board, f.lid);
-    f
-}
-
-fn resting_cart(out: &[Draw]) -> f32 {
-    out.iter()
-        .filter_map(|d| match *d {
-            Draw::Rect { x, w, .. } | Draw::Tex { x, w, .. } => Some((x, w)),
-            _ => None,
-        })
-        .find(|(_, w)| (w - CART_W as f32).abs() < 0.01)
-        .expect("no cart standing on the row")
-        .0
+    let names: Vec<&str> = page.rows.iter().map(|r| r.label.as_str()).collect();
+    assert!(names.contains(&"armGBA"), "armGBA is missing: {names:?}");
 }
 
 fn frame(app: &App) -> Vec<Draw> {
@@ -1311,18 +992,6 @@ fn tex_at(out: &[Draw], want: TexId) -> Option<(usize, [f32; 4])> {
     })
 }
 
-fn tex_all(out: &[Draw], want: TexId) -> Vec<(usize, [f32; 4])> {
-    out.iter()
-        .enumerate()
-        .filter_map(|(i, d)| match *d {
-            Draw::Tex {
-                x, y, w, h, tex, ..
-            } if tex == want => Some((i, [x, y, w, h])),
-            _ => None,
-        })
-        .collect()
-}
-
 fn turned_at(out: &[Draw], want: TexId) -> Option<(usize, [f32; 4], f32)> {
     out.iter().enumerate().find_map(|(i, d)| match *d {
         Draw::Turned {
@@ -1336,663 +1005,6 @@ fn turned_at(out: &[Draw], want: TexId) -> Option<(usize, [f32; 4], f32)> {
         } if tex == want => Some((i, [x, y, w, h], turn)),
         _ => None,
     })
-}
-
-fn near(a: [f32; 4], b: [f32; 4]) -> bool {
-    a.iter().zip(b).all(|(p, q)| (p - q).abs() < 0.01)
-}
-
-fn alpha_of(out: &[Draw], want: TexId) -> Option<f32> {
-    out.iter().find_map(|d| match *d {
-        Draw::Tex { tex, alpha, .. } if tex == want => Some(alpha),
-        _ => None,
-    })
-}
-
-fn assert_parts_on_board(out: &[Draw], f: &PickerFaces, board: Placed, when: &str) {
-    let zoom = board.w / BOARD_W as f32;
-    for (i, socket) in f.sockets.iter().enumerate() {
-        let (x, y) = on_board(board, SOCKET_U[i], SOCKET_V);
-        let (_, at) = tex_at(out, *socket).unwrap_or_else(|| panic!("a socket is missing {when}"));
-        assert!(
-            near(
-                at,
-                [
-                    x.round(),
-                    y.round(),
-                    SOCKET_W as f32 * zoom,
-                    SOCKET_H as f32 * zoom
-                ]
-            ),
-            "socket {i} at {at:?} {when}"
-        );
-    }
-    let (cx, cy) = on_board(board, CHIP_U[0], CHIP_V);
-    let want_chip = grown(
-        Placed {
-            x: cx,
-            y: cy,
-            w: CHIP_W as f32 * zoom,
-            h: CHIP_H as f32 * zoom,
-        },
-        TURN_PAD as f32 * zoom,
-    );
-    let (_, chip, _) =
-        turned_at(out, f.chips[0]).unwrap_or_else(|| panic!("no seated chip {when}"));
-    assert!(
-        near(
-            chip,
-            [
-                want_chip.x.round(),
-                want_chip.y.round(),
-                want_chip.w,
-                want_chip.h
-            ]
-        ),
-        "the chip is not riding the board {when}: {chip:?}"
-    );
-}
-
-fn carts_standing(out: &[Draw], board: TexId) -> usize {
-    out.iter()
-        .filter(|d| match **d {
-            Draw::Rect { w, .. } => (w - CART_W as f32).abs() < 0.01,
-            Draw::Tex { w, tex, .. } => tex != board && (w - CART_W as f32).abs() < 0.01,
-            _ => false,
-        })
-        .count()
-}
-
-fn assert_plain_shelf(out: &[Draw], f: &PickerFaces, when: &str) {
-    assert!(
-        !out.iter().any(|d| matches!(d, Draw::Turned { .. })),
-        "a turned face is drawn {when}"
-    );
-    let picker = [
-        f.board,
-        f.lid,
-        f.sockets[0],
-        f.sockets[1],
-        f.chips[0],
-        f.chips[1],
-        f.blank,
-        f.shadow,
-        f.legend[0].0,
-        f.legend[1].0,
-        f.legend[2].0,
-        f.legend[3].0,
-    ];
-    let drawn: Vec<TexId> = out
-        .iter()
-        .filter_map(|d| match *d {
-            Draw::Tex { tex, .. } if picker.contains(&tex) => Some(tex),
-            _ => None,
-        })
-        .collect();
-    assert!(drawn.is_empty(), "the picker drew {drawn:?} {when}");
-    assert_eq!(
-        carts_standing(out, f.board),
-        1,
-        "the highlighted cart is not standing in the row {when}"
-    );
-}
-
-fn let_it_open(app: &mut App) {
-    app.update(0.5);
-}
-
-#[test]
-fn the_open_cart_rests_over_the_shelf_with_its_lid_turned() {
-    let (_d, mut app) = on_shelf(&["Emerald", "Zzz"]);
-    let f = fake_picker_faces(&mut app);
-    app.apply(Action::GbaDown(Btn::Start));
-    let_it_open(&mut app);
-    let out = frame(&app);
-
-    let rest = board_at(Canvas::FRAMED, 1.0);
-    let (board_i, board) = tex_at(&out, f.board).expect("no board");
-    assert!(
-        near(board, [rest.x, rest.y, rest.w, rest.h]),
-        "board at {board:?}"
-    );
-    let mouth = out
-        .iter()
-        .rposition(is_mouth)
-        .expect("no slot on the shelf");
-    assert!(board_i > mouth, "the board is drawn under the shelf");
-
-    for (i, socket) in f.sockets.iter().enumerate() {
-        let (x, y) = on_board(rest, SOCKET_U[i], SOCKET_V);
-        let (_, at) = tex_at(&out, *socket).expect("a socket is missing");
-        assert!(
-            near(at, [x.round(), y.round(), SOCKET_W as f32, SOCKET_H as f32]),
-            "socket {i} at {at:?}"
-        );
-    }
-
-    let (chip_i, chip, chip_turn) =
-        turned_at(&out, f.chips[0]).expect("the chip is not seated in mGBA");
-    assert_eq!(chip_turn, 0.0, "a seated chip is tipped");
-    let (cx, cy) = on_board(rest, CHIP_U[0], CHIP_V);
-    let want_chip = grown(
-        Placed {
-            x: cx,
-            y: cy,
-            w: CHIP_W as f32,
-            h: CHIP_H as f32,
-        },
-        TURN_PAD as f32,
-    );
-    assert!(
-        near(
-            chip,
-            [
-                want_chip.x.round(),
-                want_chip.y.round(),
-                want_chip.w,
-                want_chip.h
-            ]
-        ),
-        "the seated chip is not in mGBA's socket: {chip:?}"
-    );
-    assert!(turned_at(&out, f.blank).is_none(), "a blank chip at rest");
-
-    let (lid_rest, turn) = lid_at(Canvas::FRAMED, 1.0);
-    let want = grown(lid_rest, TURN_PAD as f32 * lid_rest.w / CART_W as f32);
-    let (lid_i, lid, lid_turn) = turned_at(&out, f.lid).expect("no lid");
-    assert!(
-        near(lid, [want.x, want.y, want.w, want.h]),
-        "lid at {lid:?}"
-    );
-    assert_eq!((lid_turn, turn), (LID_TURN, LID_TURN));
-    assert!(lid_i > chip_i, "the chip is drawn over the lid");
-
-    let shadows = tex_all(&out, f.shadow);
-    assert_eq!(
-        shadows.len(),
-        1,
-        "expected the lid's shadow alone, got {shadows:?}"
-    );
-    let (shadow_i, s) = shadows[0];
-    assert!(
-        (s[0] + s[2] / 2.0 - 360.0).abs() < 0.01 && (s[1] + s[3] / 2.0 - 140.0).abs() < 0.01,
-        "the lid's shadow is not under it: {s:?}"
-    );
-    assert!(shadow_i < lid_i, "the lid's shadow is drawn over the lid");
-
-    let at = |tex| tex_at(&out, tex).expect("a legend hint is missing").1;
-    let seen = |w: u32| (w - HINT_EDGE) as f32;
-    let y = OUT_H as f32 - MOUTH_H * 2.0;
-    for pair in f.legend.windows(2) {
-        let [(left, left_w), (right, _)] = [pair[0], pair[1]];
-        assert_eq!(
-            at(left)[0] + seen(left_w) + 24.0,
-            at(right)[0],
-            "the legend's hints are not side by side"
-        );
-    }
-    let first = at(f.legend[0].0)[0];
-    let (last, last_w) = f.legend[3];
-    assert_eq!(
-        first + (at(last)[0] + seen(last_w) - first) / 2.0,
-        OUT_W as f32 / 2.0,
-        "the legend is off the panel's centre"
-    );
-    assert!(f
-        .legend
-        .iter()
-        .all(|&(tex, w)| at(tex) == [at(tex)[0], y, w as f32, MOUTH_H]));
-}
-
-#[test]
-fn the_sockets_and_the_seated_chip_rest_on_whole_pixels() {
-    let (_d, mut app) = on_shelf(&["Emerald", "Zzz"]);
-    let f = fake_picker_faces(&mut app);
-    app.apply(Action::GbaDown(Btn::Start));
-    let_it_open(&mut app);
-    let out = frame(&app);
-
-    let whole = |r: [f32; 4]| r[0].fract() == 0.0 && r[1].fract() == 0.0;
-    for (i, socket) in f.sockets.iter().enumerate() {
-        let (_, at) = tex_at(&out, *socket).expect("a socket is missing");
-        assert!(whole(at), "socket {i} is off the pixel grid at {at:?}");
-    }
-    let (_, chip, _) = turned_at(&out, f.chips[0]).expect("the chip is not seated in mGBA");
-    assert!(
-        whole(chip),
-        "the seated chip is off the pixel grid at {chip:?}"
-    );
-}
-
-#[test]
-fn the_neighbours_dim_to_a_quarter_while_a_cart_is_open() {
-    let (_d, mut app) = on_shelf(&["Emerald", "Zzz"]);
-    let faces = vec![TexId::from_raw(920), TexId::from_raw(921)];
-    app.set_faces(faces.clone());
-    fake_picker_faces(&mut app);
-    app.apply(Action::GbaDown(Btn::Start));
-    let_it_open(&mut app);
-    let out = frame(&app);
-
-    let alpha = out
-        .iter()
-        .find_map(|d| match *d {
-            Draw::Tex { tex, alpha, .. } if tex == faces[1] => Some(alpha),
-            _ => None,
-        })
-        .expect("the neighbour is not on screen while the cart is open");
-    assert!(
-        (alpha - 0.25).abs() <= 0.01,
-        "the neighbour's face is at {alpha}, not a quarter"
-    );
-}
-
-#[test]
-fn the_seated_chip_moves_to_the_socket_it_hopped_to() {
-    let (_d, mut app) = on_shelf(&["Emerald", "Zzz"]);
-    let f = fake_picker_faces(&mut app);
-    app.apply(Action::GbaDown(Btn::Start));
-    let_it_open(&mut app);
-    app.apply(Action::GbaDown(Btn::Right));
-    let_it_hop(&mut app);
-    let out = frame(&app);
-
-    let (x, y) = on_board(board_at(Canvas::FRAMED, 1.0), CHIP_U[1], CHIP_V);
-    let want = grown(
-        Placed {
-            x,
-            y,
-            w: CHIP_W as f32,
-            h: CHIP_H as f32,
-        },
-        TURN_PAD as f32,
-    );
-    let (_, chip, _) = turned_at(&out, f.chips[1]).expect("the chip did not land in gpSP");
-    assert!(
-        near(chip, [want.x.round(), want.y.round(), want.w, want.h]),
-        "the gpSP chip is not in gpSP's socket: {chip:?}"
-    );
-    assert!(
-        turned_at(&out, f.chips[0]).is_none(),
-        "mGBA's chip is still drawn once the hop lands in gpSP"
-    );
-}
-
-#[test]
-fn the_highlighted_cart_becomes_the_lid_rather_than_a_second_cart() {
-    let (_d, mut app) = on_shelf(&["Emerald", "Zzz"]);
-    let f = fake_picker_faces(&mut app);
-    let rest = resting_cart(&frame(&app));
-    app.apply(Action::GbaDown(Btn::Start));
-    let out = frame(&app);
-
-    let standing = out
-        .iter()
-        .filter(|d| match **d {
-            Draw::Rect { w, .. } => (w - CART_W as f32).abs() < 0.01,
-            Draw::Tex { w, tex, .. } if tex != f.board => (w - CART_W as f32).abs() < 0.01,
-            _ => false,
-        })
-        .count();
-    assert_eq!(
-        standing, 0,
-        "the row still draws the cart whose lid is coming off"
-    );
-
-    let (_, lid, turn) = turned_at(&out, f.lid).expect("no lid");
-    let want = grown(
-        lid_from(Canvas::FRAMED, shelf_cart_at(rest, 1.0), 0.0).0,
-        TURN_PAD as f32,
-    );
-    assert!(
-        near(lid, [want.x, want.y, want.w, want.h]),
-        "the lid starts at {lid:?}"
-    );
-    assert_eq!(turn, 0.0);
-
-    app.update(0.0805);
-    let slid = frame(&app);
-    let (_, lid, turn) = turned_at(&slid, f.lid).expect("the lid vanished mid-slide");
-    assert_eq!(turn, 0.0, "the lid turned while it slid");
-    let shelf = shelf_cart_at(rest, 1.0);
-    let want = grown(
-        Placed {
-            y: shelf.y - SLIDE_UP * 0.5,
-            ..shelf
-        },
-        TURN_PAD as f32,
-    );
-    assert!(
-        near(lid, [want.x, want.y, want.w, want.h]),
-        "the lid is not half way up its slide: {lid:?}"
-    );
-    let (_, board) = tex_at(&slid, f.board).expect("no board mid-slide");
-    let back = board_in(shelf);
-    assert_eq!(
-        board,
-        [back.x, back.y, back.w, back.h],
-        "the back half moved while the front slid"
-    );
-    assert_eq!(
-        alpha_of(&slid, f.board),
-        Some(1.0),
-        "the back half is not opaque under the front"
-    );
-    assert_parts_on_board(&slid, &f, shelf, "mid-slide");
-
-    app.update(0.21);
-    let lifting = frame(&app);
-    let (_, lid, turn) = turned_at(&lifting, f.lid).expect("the lid vanished mid-lift");
-    assert!(
-        turn < 0.0 && turn > LID_TURN,
-        "the lid is not turning: {turn}"
-    );
-    assert!(
-        lid[1] < lid_at(Canvas::FRAMED, 0.0).0.y && lid[1] > lid_at(Canvas::FRAMED, 1.0).0.y,
-        "the lid is not on its way up: {lid:?}"
-    );
-    let (_, [bx, by, bw, bh]) = tex_at(&lifting, f.board).expect("no board mid-lift");
-    let (start, rest) = (board_at(Canvas::FRAMED, 0.0), board_at(Canvas::FRAMED, 1.0));
-    assert_eq!(
-        (bw, bh),
-        (start.w, start.h),
-        "the board changed size mid-lift: {bw}x{bh}"
-    );
-    assert_eq!(bx, start.x, "the board slid sideways on the way down: {bx}");
-    assert!(
-        by > start.y && by < rest.y,
-        "the board is not on its way down: {by}"
-    );
-    assert_eq!(
-        alpha_of(&lifting, f.board),
-        Some(1.0),
-        "the back half faded mid-lift"
-    );
-    assert_parts_on_board(
-        &lifting,
-        &f,
-        Placed {
-            x: bx,
-            y: by,
-            w: bw,
-            h: bh,
-        },
-        "mid-lift",
-    );
-}
-
-#[test]
-fn mid_hop_the_chip_is_blank_tipped_and_off_the_board() {
-    let (_d, mut app) = on_shelf(&["Emerald", "Zzz"]);
-    let f = fake_picker_faces(&mut app);
-    app.apply(Action::GbaDown(Btn::Start));
-    let_it_open(&mut app);
-    let (_, seated, _) = turned_at(&frame(&app), f.chips[0]).expect("no seated chip");
-
-    app.apply(Action::GbaDown(Btn::Right));
-    app.update(0.09);
-    let out = frame(&app);
-    let (_, flying, tip) = turned_at(&out, f.blank).expect("no chip in flight");
-    assert!(tip > 0.0, "a chip heading right does not lean right");
-    assert!(flying[1] < seated[1], "the chip is not off the board");
-    let board = board_at(Canvas::FRAMED, 1.0);
-    let left = on_board(board, CHIP_U[0], CHIP_V).0 + CHIP_W as f32 / 2.0;
-    let right = on_board(board, CHIP_U[1], CHIP_V).0 + CHIP_W as f32 / 2.0;
-    let mid = flying[0] + flying[2] / 2.0;
-    assert!(
-        mid > left && mid < right,
-        "the flying chip is not between the sockets: {mid} not in ({left}, {right})"
-    );
-    assert_eq!(
-        tex_all(&out, f.shadow).len(),
-        2,
-        "nothing under the chip in flight, beside the lid's own shadow"
-    );
-    assert!(
-        f.chips.iter().all(|c| turned_at(&out, *c).is_none()),
-        "a named chip is drawn mid-hop"
-    );
-    for socket in f.sockets {
-        assert!(tex_at(&out, socket).is_some(), "a socket is hidden mid-hop");
-    }
-}
-
-#[test]
-fn the_chip_alone_shakes_when_refused() {
-    let (_d, mut app) = on_shelf(&["Emerald", "Metroid Fusion", "Zzz"]);
-    let f = fake_picker_faces(&mut app);
-    app.apply(Action::GbaDown(Btn::Start));
-    let_it_open(&mut app);
-    let before = frame(&app);
-    app.apply(Action::GbaDown(Btn::Left));
-    let after = frame(&app);
-
-    let (_, still, _) = turned_at(&before, f.chips[0]).unwrap();
-    let (_, shaken, _) = turned_at(&after, f.chips[0]).unwrap();
-    assert_ne!(still[0], shaken[0], "the chip did not move");
-    let rest = |out: &[Draw]| -> Vec<Draw> {
-        out.iter()
-            .filter(|d| !matches!(d, Draw::Turned { tex, .. } if *tex == f.chips[0]))
-            .copied()
-            .collect()
-    };
-    assert_eq!(
-        rest(&before),
-        rest(&after),
-        "something besides the chip moved"
-    );
-}
-
-#[test]
-fn closing_puts_the_cart_back_on_the_shelf() {
-    let (_d, mut app) = on_shelf(&["Emerald", "Zzz"]);
-    let f = fake_picker_faces(&mut app);
-    app.apply(Action::GbaDown(Btn::Start));
-    let_it_open(&mut app);
-    app.apply(Action::GbaDown(Btn::B));
-
-    app.update(0.1);
-    let partway = frame(&app);
-    let (_, lid, turn) = turned_at(&partway, f.lid).expect("the lid vanished mid-close");
-    assert!(
-        turn < 0.0 && turn > LID_TURN,
-        "the lid is not turning level: {turn}"
-    );
-    assert!(
-        lid[1] > lid_at(Canvas::FRAMED, 1.0).0.y,
-        "the lid is not coming back down"
-    );
-    let (_, [bx, by, bw, bh]) = tex_at(&partway, f.board).expect("the board vanished mid-close");
-    let (start, rest) = (board_at(Canvas::FRAMED, 0.0), board_at(Canvas::FRAMED, 1.0));
-    assert_eq!(
-        (bw, bh),
-        (start.w, start.h),
-        "the board changed size mid-close: {bw}x{bh}"
-    );
-    assert_eq!(bx, start.x, "the board slid sideways on the way back: {bx}");
-    assert!(
-        by < rest.y && by > start.y,
-        "the board is not on its way back up: {by}"
-    );
-    assert_eq!(
-        alpha_of(&partway, f.board),
-        Some(1.0),
-        "the back half faded mid-close"
-    );
-
-    assert_parts_on_board(
-        &partway,
-        &f,
-        Placed {
-            x: bx,
-            y: by,
-            w: bw,
-            h: bh,
-        },
-        "mid-close",
-    );
-
-    let_it_close(&mut app);
-    let out = frame(&app);
-
-    assert!(
-        tex_at(&out, f.board).is_none(),
-        "the board outlived the close"
-    );
-    assert!(
-        turned_at(&out, f.lid).is_none(),
-        "the lid outlived the close"
-    );
-    let standing = out
-        .iter()
-        .filter(|d| {
-            matches!(**d, Draw::Rect { w, .. } | Draw::Tex { w, .. }
-                if (w - CART_W as f32).abs() < 0.01)
-        })
-        .count();
-    assert_eq!(standing, 1, "the cart did not go back on the shelf");
-}
-
-#[test]
-fn the_open_waits_on_the_shelf_for_its_faces() {
-    let (_d, mut app) = on_shelf(&["Emerald", "Zzz"]);
-    let f = fake_boot_faces(&mut app);
-    let rest = resting_cart(&frame(&app));
-    app.apply(Action::GbaDown(Btn::Start));
-    app.update(0.3);
-    assert_plain_shelf(&frame(&app), &f, "while its faces are built");
-
-    app.set_core_board_faces(f.board, f.lid);
-    app.update(0.016);
-    let out = frame(&app);
-    let shelf = grown(shelf_cart_at(rest, 1.0), TURN_PAD as f32);
-    let (_, lid, _) = turned_at(&out, f.lid).expect("no lid once the faces arrived");
-    assert!(
-        near(lid, [shelf.x, shelf.y, shelf.w, shelf.h]),
-        "the open used up the wait: the lid is at {lid:?}"
-    );
-    assert_eq!(
-        carts_standing(&out, f.board),
-        0,
-        "the row still draws the cart whose lid is coming off"
-    );
-
-    let_it_open(&mut app);
-    let (rest, _) = lid_at(Canvas::FRAMED, 1.0);
-    let rest = grown(rest, TURN_PAD as f32 * rest.w / CART_W as f32);
-    let (_, lid, _) = turned_at(&frame(&app), f.lid).expect("no lid once open");
-    assert!(
-        near(lid, [rest.x, rest.y, rest.w, rest.h]),
-        "the lid is not at rest: {lid:?}"
-    );
-}
-
-#[test]
-fn the_open_starts_anyway_when_the_faces_never_come() {
-    let (_d, mut app) = on_shelf(&["Emerald", "Zzz"]);
-    app.apply(Action::GbaDown(Btn::Right));
-    app.apply(Action::GbaUp(Btn::Right));
-    assert_eq!(app.selected_stem(), Some("Zzz"));
-    let f = fake_picker_faces(&mut app);
-    app.apply(Action::GbaDown(Btn::Left));
-    app.apply(Action::GbaUp(Btn::Left));
-    assert_eq!(app.selected_stem(), Some("Emerald"));
-
-    app.apply(Action::GbaDown(Btn::Start));
-    app.update(1.499);
-    assert_plain_shelf(&frame(&app), &f, "a hair under the cap");
-
-    app.update(0.002);
-    assert_eq!(
-        carts_standing(&frame(&app), f.board),
-        0,
-        "the open never started once the cap ran out"
-    );
-
-    let_it_open(&mut app);
-    let out = frame(&app);
-    assert!(
-        tex_at(&out, f.board).is_none(),
-        "the fallback open drew the other cart's board"
-    );
-    assert!(
-        turned_at(&out, f.lid).is_none(),
-        "the fallback open drew the other cart's lid"
-    );
-    for tex in [f.sockets[0], f.sockets[1], f.chips[0], f.chips[1], f.blank] {
-        assert!(
-            tex_at(&out, tex).is_none() && turned_at(&out, tex).is_none(),
-            "the fallback open drew a socket or chip quad"
-        );
-    }
-}
-
-#[test]
-fn the_fallback_open_lifts_the_shelfs_own_face_for_the_lid() {
-    let (_d, mut app) = on_shelf(&["Emerald", "Zzz"]);
-    let shelf_faces = [TexId::from_raw(950), TexId::from_raw(951)];
-    app.set_faces(shelf_faces.to_vec());
-    app.apply(Action::GbaDown(Btn::Start));
-    app.update(1.501);
-    let_it_open(&mut app);
-
-    let (rest, _) = lid_at(Canvas::FRAMED, 1.0);
-    let (_, lid, turn) =
-        turned_at(&frame(&app), shelf_faces[0]).expect("no lid drawn from the shelf's own face");
-    assert!(
-        near(lid, [rest.x, rest.y, rest.w, rest.h]),
-        "the fallback lid is not at rest: {lid:?}"
-    );
-    assert_eq!(turn, LID_TURN, "the fallback lid is not turned");
-}
-
-#[test]
-fn the_real_faces_replace_the_fallback_once_they_arrive() {
-    let (_d, mut app) = on_shelf(&["Emerald", "Zzz"]);
-    let shelf_faces = [TexId::from_raw(950), TexId::from_raw(951)];
-    app.set_faces(shelf_faces.to_vec());
-    app.apply(Action::GbaDown(Btn::Start));
-    app.update(1.501);
-    let_it_open(&mut app);
-    assert!(
-        turned_at(&frame(&app), shelf_faces[0]).is_some(),
-        "the fallback lid should be up before the real faces arrive"
-    );
-
-    let f = fake_picker_faces(&mut app);
-    app.update(0.016);
-    let out = frame(&app);
-    assert!(tex_at(&out, f.board).is_some(), "the board never arrived");
-    assert!(
-        turned_at(&out, f.lid).is_some(),
-        "the picker's own lid never arrived"
-    );
-}
-
-#[test]
-fn arrows_pressed_while_the_cart_waits_move_nothing() {
-    let (_d, mut app) = on_shelf(&["Emerald", "Zzz"]);
-    let f = fake_boot_faces(&mut app);
-    app.apply(Action::GbaDown(Btn::Start));
-    app.apply(Action::GbaDown(Btn::Right));
-    app.set_core_board_faces(f.board, f.lid);
-    app.update(0.016);
-    assert_eq!(
-        app.core_picker(),
-        Some(Core::Mgba),
-        "a hop ran while the cart waited"
-    );
-
-    let_it_open(&mut app);
-    let out = frame(&app);
-    assert!(
-        turned_at(&out, f.chips[0]).is_some(),
-        "the chip is not seated in mGBA once the cart is open"
-    );
-    assert!(
-        turned_at(&out, f.chips[1]).is_none(),
-        "the chip opened in gpSP"
-    );
 }
 
 fn session_playing(root: &Path) -> Session {
@@ -2511,4 +1523,17 @@ fn the_shader_shortcut_does_nothing_in_the_save_state_switcher() {
         before
     );
     assert_eq!(a.toast(), None);
+}
+
+#[test]
+fn a_knulli_auto_state_is_taken_in_before_the_cart_left_in_resumes() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(d.path().join("Saves/GBA")).unwrap();
+    std::fs::write(d.path().join("Saves/GBA/Zelda.state.auto"), b"auto").unwrap();
+
+    let _app = App::boot(d.path());
+
+    let core = slot_store::core_for_platform(d.path(), "Zelda", Platform::Gba);
+    let ring = slot_store::StateRing::new(d.path(), Platform::Gba, core, "Zelda");
+    assert_eq!(ring.read_resume().unwrap().unwrap(), b"auto");
 }

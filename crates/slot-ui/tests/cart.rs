@@ -450,7 +450,7 @@ fn a_game_boy_cart_face_is_drawn_at_the_game_boy_size() {
 fn every_cartridge_is_centred_on_the_row_and_clears_both_the_plate_and_the_slot() {
     let lip = OUT_H as f32 - MOUTH_H;
     for (name, h, span) in [
-        ("the GBA cart", CART_H, OUT_H as f32),
+        ("the GBA cart", CART_H, lip),
         ("the Game Boy pak", GB_CART_H, lip),
     ] {
         let (top, foot) = (rest_y(h as f32), foot_y(h as f32));
@@ -823,6 +823,32 @@ fn only_a_picture_with_a_clear_edge_counts_as_a_cutout() {
         "a picture on its ground"
     );
     assert!(!slot_ui::is_cutout(b"not a png"));
+
+    // Tightly cropped cartridge (0px margin on flat top/bottom/sides, only tapered/rounded
+    // corners transparent) must still count as a cutout.
+    let mut tight = Vec::new();
+    let mut enc = png::Encoder::new(&mut tight, 100, 100);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    let rgba: Vec<u8> = (0..100u32 * 100)
+        .flat_map(|i| {
+            let (x, y) = (i % 100, i / 100);
+            let corner = (y >= 80) && !(12..88).contains(&x);
+            if corner {
+                [0, 0, 0, 0]
+            } else {
+                [0x80, 0x80, 0x80, 0xff]
+            }
+        })
+        .collect();
+    enc.write_header()
+        .expect("png header")
+        .write_image_data(&rgba)
+        .expect("png data");
+    assert!(
+        slot_ui::is_cutout(&tight),
+        "tightly cropped NES/SNES-style cart cutout was rejected"
+    );
 }
 
 #[test]

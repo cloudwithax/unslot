@@ -163,10 +163,10 @@ fn the_trophy_carousel_stands_the_cards_carts_in_the_room() {
     };
     assert!(at(8, 8) < 3 * 120, "the wall was not dimmed: {}", at(8, 8));
     assert!(
-        at(360, 40) > at(8, 40) + 40,
+        at(360, 12) > at(8, 12) + 40,
         "no light from above on the cart in hand: {} against {}",
-        at(360, 40),
-        at(8, 40)
+        at(360, 12),
+        at(8, 12)
     );
 
     // On its way down, the same cart is behind the slot's front and cannot be seen.

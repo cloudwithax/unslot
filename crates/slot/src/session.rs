@@ -22,6 +22,8 @@ pub struct Session {
     root: PathBuf,
     app: App,
     emu: Option<EmuHandle>,
+    /// Why the last core would not open, for the shelf to say.
+    open_failure: Option<String>,
     sink: Box<dyn AudioSink>,
     gestures: Gestures,
     pad: Pad,
@@ -36,6 +38,9 @@ pub struct Session {
     buzz: Option<Buzz>,
     prefetch: Prefetch,
     driven: bool,
+    fps: crate::fps::Meter,
+    /// The patched copy of the game the core is running, kept until the core is done with it.
+    patched: Option<crate::patch::Patched>,
 }
 
 impl Session {
@@ -48,6 +53,7 @@ impl Session {
             app: App::boot(&root),
             root,
             emu: None,
+            open_failure: None,
             sink,
             gestures: Gestures::new(),
             pad: Pad::default(),
@@ -60,6 +66,8 @@ impl Session {
             buzz: None,
             prefetch: Prefetch::default(),
             driven: false,
+            fps: crate::fps::Meter::default(),
+            patched: None,
         };
         session.sink.ring().set_idle(true);
         // A game left running comes straight back. Its core loads on its own thread, so start it
@@ -326,6 +334,14 @@ impl Session {
                 eprintln!("slot: {file}: {e}");
             }
         }
+        if let Some(cheats) = self.app.take_cheats_changed() {
+            if let Some(emu) = &self.emu {
+                emu.set_cheats(crate::cheats::for_core(&cheats));
+            }
+            if let Some(cart) = self.app.seated_cart() {
+                crate::cheats::write_enabled(&self.root, cart.platform, &cart.stem, &cheats);
+            }
+        }
         if let Some(on) = self.app.take_colour_correction() {
             if let Some((key, value)) =
                 crate::core::colour_option(self.app.core(), self.app.playing_platform(), on)
@@ -353,8 +369,17 @@ impl Session {
             }
             self.app.set_disks(emu.disk_count(), emu.disk_index());
         }
+        let counted = self
+            .emu
+            .as_ref()
+            .map(|emu| (emu.frames_run(), emu.core_fps()));
+        let line = self.fps.line(self.app.show_fps(), counted, self.app.now());
+        self.app.set_fps_text(line);
         if let Some((stem, serial)) = self.app.take_link_reload() {
             self.reload_for_link(&stem, serial);
+        }
+        if self.app.take_restart_core() {
+            self.restart_core();
         }
         if self.app.link_active() {
             if let Some(fail) = self.emu.as_ref().and_then(EmuHandle::netplay_fail) {
@@ -536,13 +561,21 @@ impl Session {
             Phase::Inserting { cart, .. } => cart.clone(),
             Phase::Playing { .. } => {
                 let died = !self.app.link_reloading()
-                    && self
+                    && match &self.emu {
+                        Some(e) => e.state() == CoreState::Failed,
+                        // A game started again over its menu that would not open.
+                        None => self.open_failure.is_some(),
+                    };
+                if died {
+                    let why = self
                         .emu
                         .as_ref()
-                        .is_some_and(|e| e.state() == CoreState::Failed);
-                if died {
+                        .and_then(EmuHandle::failure)
+                        .or_else(|| self.open_failure.take());
                     self.emu = None;
                     self.app.on_core_died();
+                    self.app
+                        .launch_failed(why.unwrap_or_else(|| "The core stopped".into()));
                 }
                 return;
             }
@@ -566,13 +599,22 @@ impl Session {
                 self.app.on_core_ready()
             }
             Some(CoreState::Failed) | None => {
+                let why = self
+                    .emu
+                    .as_ref()
+                    .and_then(EmuHandle::failure)
+                    .or_else(|| self.open_failure.take());
                 self.emu = None;
                 self.app.on_core_failed();
+                self.app.launch_failed(
+                    why.unwrap_or_else(|| "The core stopped before the game started".into()),
+                );
             }
         }
     }
 
     fn spawn_core(&mut self, stem: &str, serial: &'static str) {
+        self.open_failure = None;
         let Some((rom, platform, native)) =
             self.app.seated_cart().filter(|c| c.stem == stem).map(|c| {
                 (
@@ -585,11 +627,14 @@ impl Session {
             return;
         };
         // Splore is the owner's PICO-8's whichever core the PICO-8 shelf is set to.
-        let core = match native {
-            true => slot_store::Core::Pico8,
-            false => slot_store::core_for_platform(&self.root, stem, platform),
+        let choice = match native {
+            true => slot_store::CoreChoice::Builtin(slot_store::Core::Pico8),
+            false => slot_store::core_choice_for_platform(&self.root, stem, platform),
         };
-        launch(&format!("opening {stem} on {}", core.as_str()));
+        let core = choice
+            .builtin()
+            .unwrap_or_else(|| slot_store::Core::default_for(platform));
+        launch(&format!("opening {stem} on {}", choice.id()));
         self.app.set_core(core);
         self.app.set_platform(platform);
         self.app
@@ -609,22 +654,54 @@ impl Session {
         launch("resume state read");
         let palette = crate::core::palette_for(self.app.gb_palette(), platform, &rom, player);
         self.app.set_palette_live(palette.is_some());
-        let opened = open_core(
-            &self.root,
-            core,
-            platform,
-            serial,
-            self.app.colour_correction_for(platform),
-            palette,
-            player,
-        );
+        let opened = match &choice {
+            slot_store::CoreChoice::Custom(custom) => {
+                crate::core::open_custom_core(&self.root, custom, platform)
+            }
+            slot_store::CoreChoice::Builtin(c) => open_core(
+                &self.root,
+                *c,
+                platform,
+                serial,
+                self.app.colour_correction_for(platform),
+                palette,
+                player,
+            ),
+        };
         self.app.set_named_core(opened.named);
         launch("core opened");
         if cfg!(feature = "device") && !opened.named {
             // Its log line says why. The cart comes out with the alert of a game that would not
             // open, where a test pattern and a tone made it look as if the game ran.
+            self.open_failure = Some(match &choice {
+                slot_store::CoreChoice::Custom(c) => format!(
+                    "The custom core {} could not be opened from {}/{}",
+                    c.name,
+                    slot_store::CORES_DIR,
+                    c.file
+                ),
+                slot_store::CoreChoice::Builtin(_) => format!(
+                    "The {} core is missing or broken. Download it again from Cores in the menu.",
+                    choice.name()
+                ),
+            });
             return;
         }
+        // The last game's patched copy goes before this game's is made.
+        self.patched = None;
+        let mut rom = rom;
+        match crate::patch::prepare(&rom, platform) {
+            Ok(Some(patched)) => {
+                rom = patched.path.clone();
+                self.patched = Some(patched);
+            }
+            Ok(None) => {}
+            Err(e) => {
+                self.open_failure = Some(e.to_string());
+                return;
+            }
+        }
+        launch("patch");
         let (sav, sav_unread) = match persist::read_sav(&self.root, platform, stem) {
             Ok(sav) => (sav, false),
             Err(e) => {
@@ -632,6 +709,9 @@ impl Session {
                 (None, true)
             }
         };
+        if let Some(sav) = &sav {
+            crate::save_backups::keep(&self.root, platform, stem, sav);
+        }
         launch("save read");
         let ring = self.sink.ring();
         let emu = match player.filter(|_| platform.spec().link) {
@@ -651,6 +731,15 @@ impl Session {
                 hardcore,
             });
         }
+        // Hardcore allows no cheats; a linked game has a second machine that would not have them.
+        let cheats = match hardcore || player.is_some() {
+            true => Vec::new(),
+            false => crate::cheats::load(&self.root, platform, stem),
+        };
+        if cheats.iter().any(|c| c.enabled) {
+            emu.set_cheats(crate::cheats::for_core(&cheats));
+        }
+        self.app.set_cheats(cheats);
         self.app.set_snapshot(Box::new(emu.snapshot()));
         self.emu = Some(emu);
     }
@@ -662,6 +751,17 @@ impl Session {
         }
         self.emu = None;
         self.spawn_core(stem, serial);
+    }
+
+    /// Starts the game again from power on, as a save put back is read when a game loads. What
+    /// the running core holds is dropped without being written, or it would undo the restore.
+    fn restart_core(&mut self) {
+        let Some(stem) = self.app.seated_cart().map(|c| c.stem.clone()) else {
+            return;
+        };
+        self.emu = None;
+        let (_, serial) = self.app.link_mode(&stem);
+        self.spawn_core(&stem, serial);
     }
 
     fn sync_reload(&mut self) {

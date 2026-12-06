@@ -10,6 +10,14 @@ fn value<'a>(json: &'a str, key: &str) -> Option<&'a str> {
         .map(str::trim_start)
 }
 
+/// The four hex digits of a `\u` escape.
+fn hex4(chars: &mut std::str::CharIndices) -> Option<u32> {
+    let hex: String = (0..4)
+        .filter_map(|_| chars.next().map(|(_, c)| c))
+        .collect();
+    u32::from_str_radix(&hex, 16).ok()
+}
+
 /// A JSON string at the start of `text`, unescaped, and what follows it.
 fn str_at(text: &str) -> Option<(String, &str)> {
     let mut chars = text.strip_prefix('"')?.char_indices();
@@ -20,11 +28,25 @@ fn str_at(text: &str) -> Option<(String, &str)> {
             '\\' => match chars.next()?.1 {
                 'n' => out.push('\n'),
                 't' => out.push('\t'),
+                'r' => out.push('\r'),
                 'u' => {
-                    let hex: String = (0..4)
-                        .filter_map(|_| chars.next().map(|(_, c)| c))
-                        .collect();
-                    out.push(char::from_u32(u32::from_str_radix(&hex, 16).ok()?)?);
+                    let unit = hex4(&mut chars)?;
+                    // Past U+FFFF a character is two units, a high half then a low: either
+                    // alone is not a character at all.
+                    let c = match unit {
+                        0xD800..=0xDBFF => {
+                            let (slash, u) = (chars.next(), chars.next());
+                            let low = match (slash, u) {
+                                (Some((_, '\\')), Some((_, 'u'))) => hex4(&mut chars),
+                                _ => None,
+                            };
+                            low.filter(|l| (0xDC00..=0xDFFF).contains(l)).and_then(|l| {
+                                char::from_u32(0x10000 + ((unit - 0xD800) << 10) + (l - 0xDC00))
+                            })
+                        }
+                        _ => char::from_u32(unit),
+                    };
+                    out.push(c.unwrap_or('\u{FFFD}'));
                 }
                 other => out.push(other),
             },

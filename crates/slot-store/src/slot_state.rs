@@ -461,6 +461,8 @@ pub struct SlotState {
     pub rumble: bool,
     /// Whether the D-pad moves the left stick in a game, for the models without one.
     pub dpad_stick: bool,
+    /// Whether a game shows the frames a second the core is running at.
+    pub show_fps: bool,
     /// Whether the downloaded cores update themselves once the Wi-Fi is up.
     pub auto_cores: bool,
     /// Whether missing labels are looked for while the lid is shut and the Wi-Fi is up.
@@ -483,6 +485,8 @@ pub struct SlotState {
     pub wallpaper_tint: WallpaperTint,
     pub show_recents: bool,
     pub show_titles: bool,
+    /// Whether the games listed in `Config/hidden.txt` are on the shelves anyway.
+    pub show_hidden: bool,
     pub battery_display: BatteryDisplay,
     /// Whether the clock reads 7:05 PM rather than 19:05.
     pub clock_12h: bool,
@@ -695,6 +699,7 @@ impl Default for SlotState {
             utc_offset_min: 0,
             rumble: true,
             dpad_stick: false,
+            show_fps: false,
             auto_cores: false,
             art_asleep: false,
             hardcore: false,
@@ -717,6 +722,7 @@ impl Default for SlotState {
             tv_sound: true,
             left_stick_dpad: true,
             show_titles: false,
+            show_hidden: false,
             battery_display: BatteryDisplay::Both,
             wifi: false,
             bluetooth: false,
@@ -837,11 +843,13 @@ pub fn write_slot_state(root: &Path, s: &SlotState) -> std::io::Result<()> {
     text.push_str(&format!("wallpaper_tint={}\n", s.wallpaper_tint.key()));
     text.push_str(&format!("show_recents={}\n", s.show_recents as u8));
     text.push_str(&format!("show_titles={}\n", s.show_titles as u8));
+    text.push_str(&format!("show_hidden={}\n", s.show_hidden as u8));
     text.push_str(&format!("battery_display={}\n", s.battery_display.key()));
     text.push_str(&format!("clock_12h={}\n", s.clock_12h as u8));
     text.push_str(&format!("menu_sounds={}\n", s.menu_sounds as u8));
     text.push_str(&format!("haptics={}\n", s.haptics as u8));
     text.push_str(&format!("dpad_stick={}\n", s.dpad_stick as u8));
+    text.push_str(&format!("show_fps={}\n", s.show_fps as u8));
     text.push_str(&format!("auto_cores={}\n", s.auto_cores as u8));
     text.push_str(&format!("art_asleep={}\n", s.art_asleep as u8));
     text.push_str(&format!("hardcore={}\n", s.hardcore as u8));
@@ -918,6 +926,7 @@ fn parse(text: &str) -> Option<SlotState> {
     let mut menu_sounds = None;
     let mut haptics = None;
     let mut dpad_stick = None;
+    let mut show_fps = None;
     let mut auto_cores = None;
     let mut art_asleep = None;
     let mut hardcore = None;
@@ -927,6 +936,7 @@ fn parse(text: &str) -> Option<SlotState> {
     let mut saturation = None;
     let mut contrast = None;
     let mut show_titles = None;
+    let mut show_hidden = None;
     let mut battery_display = None;
     let mut wifi = None;
     let mut bluetooth = None;
@@ -1009,6 +1019,7 @@ fn parse(text: &str) -> Option<SlotState> {
             "menu_sounds" => menu_sounds = flag(value),
             "haptics" => haptics = flag(value),
             "dpad_stick" => dpad_stick = flag(value),
+            "show_fps" => show_fps = flag(value),
             "auto_cores" => auto_cores = flag(value),
             "art_asleep" => art_asleep = flag(value),
             "hardcore" => hardcore = flag(value),
@@ -1018,6 +1029,7 @@ fn parse(text: &str) -> Option<SlotState> {
             "saturation" => saturation = level(value, SATURATION_MAX),
             "contrast" => contrast = level(value, CONTRAST_MAX),
             "show_titles" => show_titles = flag(value),
+            "show_hidden" => show_hidden = flag(value),
             "battery_display" => battery_display = BatteryDisplay::parse(value),
             "wifi" => wifi = flag(value),
             "bluetooth" => bluetooth = flag(value),
@@ -1071,6 +1083,7 @@ fn parse(text: &str) -> Option<SlotState> {
         utc_offset_min: utc_offset_min?,
         rumble: rumble.unwrap_or(fallback.rumble),
         dpad_stick: dpad_stick.unwrap_or(fallback.dpad_stick),
+        show_fps: show_fps.unwrap_or(fallback.show_fps),
         auto_cores: auto_cores.unwrap_or(fallback.auto_cores),
         art_asleep: art_asleep.unwrap_or(fallback.art_asleep),
         hardcore: hardcore.unwrap_or(fallback.hardcore),
@@ -1096,6 +1109,7 @@ fn parse(text: &str) -> Option<SlotState> {
         saturation: saturation.unwrap_or(fallback.saturation),
         contrast: contrast.unwrap_or(fallback.contrast),
         show_titles: show_titles.unwrap_or(fallback.show_titles),
+        show_hidden: show_hidden.unwrap_or(fallback.show_hidden),
         battery_display: battery_display.unwrap_or(fallback.battery_display),
         wifi: wifi.unwrap_or(fallback.wifi),
         bluetooth: bluetooth.unwrap_or(fallback.bluetooth),

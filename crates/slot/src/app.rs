@@ -15,15 +15,13 @@ use slot_store::{
     FF_SPEEDS, RING_MAX, RUN_AHEAD_MAX, SATURATION_MAX, VOLUME_MAX,
 };
 use slot_ui::{
-    board_from, board_zoom, centred_hints, draw_empty_slot, draw_footer, draw_ground,
-    draw_keyboard, draw_keyboard_legends, draw_slot_name, draw_slot_name_above, draw_sticker, ease,
-    footer_ink, grown, lid_at, lid_from, lift_of, on_board, repeat_gap, shelf_cart_at, shift_down,
-    BezelArt, ButtonLegend, ClockPicker, Draw, FfState, Hud, HudKind, Icon, KeyLayout, Keyboard,
-    KeyboardTex, Legend, LetterFaces, LetterPicker, LinkBadge, ListIcon, ListPage, ListRow, Media,
-    Millis, Mould, PicturePage, Placed, Polaroids, PowerChoice, QrPage, QuickMenu, QuickMenuFaces,
-    QuickRow, QuickValue, Refusal, Shelf, SlotChrome, Spun, TexId, TextPage, Toast, Typed, CART_W,
-    CHIP_H, CHIP_U, CHIP_V, CHIP_W, HINT_EDGE, HOP_LIFT, LETTERS_HOLD_MS, MOUTH_H, REPEAT_DELAY_MS,
-    SHADOW_H, SHADOW_W, SOCKET_H, SOCKET_U, SOCKET_V, SOCKET_W, TURN_PAD,
+    draw_empty_slot, draw_flipping_sticker, draw_footer, draw_ground, draw_keyboard,
+    draw_keyboard_legends, draw_slot_name, draw_slot_name_above, ease, footer_ink, repeat_gap,
+    shift_down, BezelArt, ButtonLegend, ClockPicker, Draw, FfState, Hud, HudKind, Icon, KeyLayout,
+    Keyboard, KeyboardTex, Legend, LetterFaces, LetterPicker, LinkBadge, ListIcon, ListPage,
+    ListRow, Media, Millis, Mould, PicturePage, Polaroids, PowerChoice, QrPage, QuickMenu,
+    QuickMenuFaces, QuickRow, QuickValue, Refusal, Shelf, SlotChrome, Spun, TexId, TextPage, Toast,
+    Typed, HINT_EDGE, LETTERS_HOLD_MS, MOUTH_H, REPEAT_DELAY_MS,
 };
 
 use crate::apps::music::Music;
@@ -34,7 +32,6 @@ use crate::cable::Reject;
 use crate::cast::{Cast, CastBusy, CastView};
 use crate::clock::{self, Keep};
 use crate::core_downloads::{CoreDownloads, CoresView};
-use crate::core_picker::{Chip, CorePicker, Outcome, Press};
 use crate::emu::LinkPlay;
 use crate::input::remap::{self, Remap, Scope};
 use crate::kiosk::{self, KioskMainRow, KioskPage};
@@ -49,6 +46,8 @@ use crate::retroshelf::{Retroshelf, RetroshelfView};
 use crate::romm::{Romm, RommView};
 use crate::scrape::{EsrbScraper, EsrbView, ScrapeView, Scraper, SsState};
 use crate::services::{Services, ServicesView, SyncProgress, Tailnet, Wanted};
+use crate::side_pages::{Notes, SidePage, Step, ZonePicker};
+use crate::timezone::TimeZone;
 use crate::update::{Part, Stage, Track, Updates, UpdatesView};
 use crate::upload::{Landed, Upload};
 use crate::video_mode::{self, VideoMode};
@@ -103,28 +102,20 @@ pub const UNDO_GRACE_MS: Millis = 30_000;
 pub const LINK_LOST_MS: Millis = 2000;
 
 const PLAY_HOLD_MS: Millis = 500;
+/// B held this long on the shelf hides the game, longer than a B pressed in passing.
+const HIDE_HOLD_MS: Millis = 900;
 
 const SHUTDOWN_SHOW_MS: Millis = 250;
-
-const CORE_PICKER_RECEDE: f32 = 0.26;
 
 const SLOT_NAME_IN_MS: Millis = 200;
 const SLOT_NAME_HOLD_MS: Millis = 1200;
 const SLOT_NAME_OUT_MS: Millis = 800;
 const SLOT_NAME_ALPHA: f32 = 1.0;
-const CORE_PICKER_DIM: f32 = 0.25 / (1.0 - CORE_PICKER_RECEDE);
-const CORE_LEGEND_Y: f32 = OUT_H as f32 - MOUTH_H * 2.0;
-const CORE_LEGEND_GAP: f32 = 24.0;
 const LINK_TEXT_Y: f32 = 44.0;
 const LINK_LEGEND_Y: f32 = OUT_H as f32 - MOUTH_H;
 pub const LINK_SCRIM: [f32; 4] = [0.0, 0.0, 0.0, 0.5];
 const LINK_LEGEND_GAP: f32 = 40.0;
 const LINK_LEGEND_EDGE: f32 = 0.0;
-const LID_SHADOW_W: f32 = 168.0;
-const LID_SHADOW_H: f32 = 18.0;
-const LID_SHADOW_DROP: f32 = 27.1;
-const LID_SHADOW_ALPHA: f32 = 0.8;
-const FACES_WAIT_MS: Millis = 1500;
 
 const ALERT_HOLD: f32 = 0.45;
 const ALERT_GONE: f32 = 0.9;
@@ -418,9 +409,17 @@ pub enum Phase {
     Cores {
         cursor: usize,
     },
+    /// Which BIOS files the card has for the systems whose games are on it.
+    Bios {
+        cursor: usize,
+    },
     /// The games a search found, from X on the shelf.
     Search {
         cursor: usize,
+    },
+    /// What is known of the game on the shelf, from B there, a page at a time.
+    Info {
+        page: usize,
     },
     /// Kiosk settings and manual ESRB editor.
     Kiosk {
@@ -513,6 +512,8 @@ pub enum Typing {
     },
     /// Naming a file or folder in the file manager.
     AppName,
+    /// Entering a GitHub URL or `owner/repo` to add an external libretro core.
+    CustomCoreRepo,
 }
 
 /// A row on the services page.
@@ -642,21 +643,13 @@ pub struct App {
     letter_frost: Option<TexId>,
     refusal: Option<Refusal>,
     refused_from: Option<f32>,
+    /// The game that would not start and why, shown over the shelf until a button is pressed.
+    launch_error: Option<(String, String)>,
     alert_face: Option<TexId>,
     shutdown_faces: Vec<(TexId, u32, u32)>,
     /// The disc and the cut-open shell of the highlighted cart, by its stem, for a medium whose
     /// disc turns inside a still shell.
     spin_faces: Option<(String, TexId, TexId)>,
-    core_picker: Option<CorePicker>,
-    core_board_face: Option<TexId>,
-    core_interior_face: Option<TexId>,
-    core_lid_face: Option<TexId>,
-    core_faces_stem: Option<(Platform, String)>,
-    core_socket_faces: Vec<TexId>,
-    core_chip_faces: Vec<TexId>,
-    core_blank_chip_face: Option<TexId>,
-    core_chip_shadow_face: Option<TexId>,
-    core_legend_faces: Vec<(TexId, u32)>,
     game_menu: Option<GameMenu>,
     link_sprites: Option<LinkSprites>,
     link_shot: Option<TexId>,
@@ -726,12 +719,26 @@ pub struct App {
     core_option_pending: Option<(String, String)>,
     /// The cursor on the TVs to cast to, while that page is over the game.
     game_cast: Option<usize>,
+    /// The game's cheats and the cursor on them, while their page is over the game.
+    cheats: Vec<crate::cheats::Cheat>,
+    cheats_page: Option<usize>,
+    cheats_pending: bool,
+    /// The Save Backups page, while it is over the game.
+    save_backups: Option<crate::save_backups::Picker>,
+    /// Whether the game being played has save backups to go back to, found as its menu opens.
+    has_save_backups: bool,
+    /// Set once a backup is put in as the save: the session starts the game again to read it.
+    restart_core: bool,
     /// The Controls page, from the Gameplay page or over a game.
     controls: Option<Controls>,
     /// The Shader Parameters page, from a system's Screen page or in-game Play Screen.
     shader_params: Option<ShaderParamsModal>,
     shader_params_cache: ShaderParamCache,
     shader_params_rev: u64,
+    /// The time zone, where the device can be set to one. None keeps the clock as the player set it.
+    zone: Option<TimeZone>,
+    /// The time zone to pick or a release's notes to read, over the page it was opened from.
+    side: Option<SidePage>,
     /// The map for the game in the slot and the game it is for, until a map changes.
     remap: Option<(Option<Scope>, Remap)>,
     /// 0 while the pause footer is off the bottom, 1 when it sits in the carousel's place.
@@ -741,6 +748,8 @@ pub struct App {
     menu_tap: Option<(Millis, Option<QuickRow>)>,
     sticker_face: Option<TexId>,
     about_face: Option<TexId>,
+    about_back: bool,
+    about_flip: f32,
     ground: Option<TexId>,
     blur: Option<TexId>,
     wallpaper: Option<TexId>,
@@ -809,6 +818,9 @@ pub struct App {
     cheevos_sync_at: Millis,
     /// Whether the cores are to be updated once their list is read, for Auto-Update Cores.
     cores_auto: bool,
+    /// Whether a newer BaseOS that this start's check finds is fetched without asking, to go in
+    /// when the device next starts.
+    baseos_auto: bool,
     /// Whether the player has seen the Updates page since a new version turned up.
     update_seen: bool,
     /// The page a phone sends files to, while the Upload page is open.
@@ -829,6 +841,7 @@ pub struct App {
     romm_on_card: std::collections::HashSet<u64>,
     /// Whether the saves are to be synced with RomM once nothing is being played.
     romm_sync_due: bool,
+    romm_wifi_was_up: bool,
     playtime: PlaytimeStore,
     active_play: Option<ActiveSession>,
     retroshelf: Option<Retroshelf>,
@@ -844,6 +857,13 @@ pub struct App {
     esrb_view: EsrbView,
     /// The last search: what was typed, and the games it found by system and file name.
     search: Option<Search>,
+    /// The games listed in `Config/hidden.txt`, and which of the card's games they are.
+    hidden: slot_store::HiddenGames,
+    hidden_keys: std::collections::HashSet<(Platform, String)>,
+    /// When B went down on the shelf: held long enough, it hides the game.
+    hide_held: Option<Millis>,
+    random: crate::random_game::RandomGame,
+    random_last: Option<(Platform, String)>,
     /// Each found game's picture for the results page, made as its row comes into view.
     search_icons: HashMap<(Platform, String), ListIcon>,
     /// How many of the scraper's new labels the shelves already show.
@@ -873,8 +893,37 @@ pub struct App {
     cheevo_lines: VecDeque<String>,
     cheevo_since: Millis,
     cheevo_face: Option<(TexId, u32, u32)>,
+    /// The FPS counter's line, when it is on and a core is running, and its picture.
+    fps_text: Option<String>,
+    fps_face: Option<(TexId, u32, u32)>,
+    /// What the BIOS page lists, looked up each time it is opened.
+    bios_report: Vec<crate::bios::Entry>,
     /// A RetroAchievements sign in waiting on the network.
     ra_sign_in: Option<std::sync::mpsc::Receiver<Result<crate::cheevos::Account, String>>>,
+    /// A global screenshot was requested (`Menu + R1`) and awaits GL readback on the next render.
+    screenshot_due: bool,
+    /// Onboard Cart Studio session (cutting mat, shell/finish/shape/label/ScreenScraper toggle).
+    studio: Option<crate::studio::Studio>,
+    studio_art: crate::scrape::StudioArt,
+    studio_fetch_rx: Option<std::sync::mpsc::Receiver<Result<crate::scrape::StudioArt, String>>>,
+    studio_gen: u64,
+    studio_session: u64,
+    studio_face: Option<(TexId, u32, u32)>,
+    studio_under: Option<[(TexId, u32, u32); 2]>,
+    studio_chips: Option<(TexId, u32, u32, u32)>,
+    studio_texts: HashMap<(String, crate::studio_view::Style), (TexId, u32, u32)>,
+    studio_legends: HashMap<crate::studio::Legend, (TexId, u32, u32)>,
+    /// Cart Studio Browser (entered from Settings -> Cart Studio): system picker,
+    /// Carousel / List / Grid views, and search.
+    studio_browser: Option<crate::studio_browser::StudioBrowser>,
+    browser_faces: HashMap<(Platform, String), (TexId, u32, u32, u64)>,
+    browser_tick: u64,
+    browser_texts: HashMap<(String, crate::studio_view::Style), (TexId, u32, u32, u64)>,
+    browser_legends: HashMap<crate::studio_browser::BrowserLegend, (TexId, u32, u32)>,
+    browser_invalidated: Vec<(Platform, String)>,
+    /// Background GitHub custom core inspection & install task from Settings -> Cores.
+    custom_core_rx: Option<std::sync::mpsc::Receiver<Result<slot_store::CustomCore, String>>>,
+    custom_core_note: Option<String>,
 }
 
 /// What a search was for and what it found.
@@ -981,19 +1030,10 @@ impl App {
             letter_frost: None,
             refusal: None,
             refused_from: None,
+            launch_error: None,
             alert_face: None,
             shutdown_faces: Vec::new(),
             spin_faces: None,
-            core_picker: None,
-            core_board_face: None,
-            core_interior_face: None,
-            core_lid_face: None,
-            core_faces_stem: None,
-            core_socket_faces: Vec::new(),
-            core_chip_faces: Vec::new(),
-            core_blank_chip_face: None,
-            core_chip_shadow_face: None,
-            core_legend_faces: Vec::new(),
             game_menu: None,
             link_sprites: None,
             link_shot: None,
@@ -1056,10 +1096,18 @@ impl App {
             core_options_wanted: false,
             core_option_pending: None,
             game_cast: None,
+            cheats: Vec::new(),
+            cheats_page: None,
+            cheats_pending: false,
+            save_backups: None,
+            has_save_backups: false,
+            restart_core: false,
             controls: None,
             shader_params: None,
             shader_params_cache: Mutex::new(HashMap::new()),
             shader_params_rev: 0,
+            zone: None,
+            side: None,
             remap: None,
             footer: 0.0,
             footer_row: None,
@@ -1067,6 +1115,8 @@ impl App {
             menu_tap: None,
             sticker_face: None,
             about_face: None,
+            about_back: false,
+            about_flip: 0.0,
             ground: None,
             blur: None,
             wallpaper: None,
@@ -1121,6 +1171,7 @@ impl App {
             cheevos_online: false,
             cheevos_sync_at: 0,
             cores_auto: false,
+            baseos_auto: false,
             update_seen: false,
             upload: None,
             apps: None,
@@ -1135,6 +1186,7 @@ impl App {
             romm_conf: crate::romm::Conf::default(),
             romm_on_card: std::collections::HashSet::new(),
             romm_sync_due: true,
+            romm_wifi_was_up: false,
             playtime: PlaytimeStore::default(),
             active_play: None,
             retroshelf: None,
@@ -1148,6 +1200,15 @@ impl App {
             esrb_scraper: None,
             esrb_view: EsrbView::default(),
             search: None,
+            hidden: slot_store::HiddenGames::default(),
+            hidden_keys: Default::default(),
+            hide_held: None,
+            random: crate::random_game::RandomGame::new(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(1, |d| d.as_nanos() as u64),
+            ),
+            random_last: None,
             search_icons: HashMap::new(),
             labelled: 0,
             relabelled: Vec::new(),
@@ -1165,7 +1226,29 @@ impl App {
             cheevo_lines: VecDeque::new(),
             cheevo_since: 0,
             cheevo_face: None,
+            fps_text: None,
+            fps_face: None,
+            bios_report: Vec::new(),
             ra_sign_in: None,
+            screenshot_due: false,
+            studio: None,
+            studio_art: crate::scrape::StudioArt::default(),
+            studio_fetch_rx: None,
+            studio_gen: 0,
+            studio_session: 0,
+            studio_face: None,
+            studio_under: None,
+            studio_chips: None,
+            studio_texts: HashMap::new(),
+            studio_legends: HashMap::new(),
+            studio_browser: None,
+            browser_faces: HashMap::new(),
+            browser_tick: 0,
+            browser_texts: HashMap::new(),
+            browser_legends: HashMap::new(),
+            browser_invalidated: Vec::new(),
+            custom_core_rx: None,
+            custom_core_note: None,
             loading: None,
             marked: false,
             playing_since: None,
@@ -1180,6 +1263,8 @@ impl App {
     pub fn boot_marked(root: &Path, loading: Option<LoadingMark>) -> Self {
         crate::root::ensure(root);
         crate::boot_time::mark("root");
+        // Before the cart left in can resume, or write its own resume over one brought in.
+        crate::knulli::import(root);
         crate::pico8::stock_shelf(root);
         let mut carts = scan(root).unwrap_or_default();
         carts.extend(crate::apps::carts(root));
@@ -1190,6 +1275,7 @@ impl App {
         app.state = read_slot_state(root);
         app.clock_keep = Keep::load(root);
         app.hostname = crate::baseos::configured_hostname(root);
+        app.set_time_zone(TimeZone::detect());
         let wifi = Wifi::for_card(root);
         if app.state.wifi {
             wifi.turn_on();
@@ -1219,7 +1305,9 @@ impl App {
         app.esrb = read_esrb_map(root);
         app.esrb_manual = read_manual_esrb_map(root);
         app.esrb_scraper = Some(EsrbScraper::for_card(root));
-        if app.kiosk.active {
+        app.hidden = slot_store::HiddenGames::read(root);
+        app.refresh_hidden();
+        if app.kiosk.active || !app.hidden_keys.is_empty() {
             app.apply_kiosk_filter();
         }
         app.restock_recents();
@@ -1245,6 +1333,7 @@ impl App {
         // the mark is only there when some run knew the clock, and this boot puts it back.
         if app.state.clock_set || app.clock_keep.mark().is_some() {
             app.start();
+            app.show_whats_new(root);
         } else {
             app.phase = clock_screen(system_secs(), 0, false);
         }
@@ -1429,6 +1518,7 @@ impl App {
             | Phase::Cores { .. }
             | Phase::Search { .. }
             | Phase::Kiosk { .. } => vertical,
+            Phase::Info { .. } => direction,
             Phase::Trophies(ref t) => {
                 if t.picker.is_some() {
                     vertical
@@ -1437,7 +1527,7 @@ impl App {
                 }
             }
             Phase::Shelf if self.letters_open() => direction,
-            Phase::Shelf => vertical && self.core_picker.is_none(),
+            Phase::Shelf => vertical,
             Phase::Polaroids { .. } => !vertical,
             Phase::Playing { .. } => vertical && self.in_game_menu.is_some(),
             _ => false,
@@ -1540,7 +1630,7 @@ impl App {
             return;
         }
         if let Some((_, since)) = self.letters_hold {
-            if self.core_picker.is_some() || self.letters_open() {
+            if self.letters_open() {
                 self.letters_hold = None;
             } else if now.saturating_sub(since) >= LETTERS_HOLD_MS {
                 self.letters_hold = None;
@@ -1663,7 +1753,15 @@ impl App {
         else {
             return;
         };
-        let (moved, offset, from_menu) = (picker.secs() - *seed, picker.offset_min(), *from_menu);
+        let (mut moved, mut offset, from_menu) =
+            (picker.secs() - *seed, picker.offset_min(), *from_menu);
+        // In a time zone the offset is the zone's, not the picker's: the picker's own offset
+        // would move the time it says by the difference.
+        if self.zone.is_some() {
+            let zone = self.wall_offset_secs() / 60;
+            moved += (offset - zone) * 60;
+            offset = zone;
+        }
         let utc = self.utc_secs() + moved;
         if let Some(power) = &mut self.power {
             power.set_clock(utc);
@@ -1688,7 +1786,71 @@ impl App {
     }
 
     pub fn wall_secs(&self) -> i64 {
-        self.utc_secs() + i64::from(self.state.utc_offset_min) * 60
+        self.utc_secs() + self.wall_offset_secs()
+    }
+
+    /// How far the wall clock is ahead of UTC: the time zone's at this moment, which moves with
+    /// summer time, or else the offset the player set.
+    fn wall_offset_secs(&self) -> i64 {
+        match &self.zone {
+            Some(zone) => zone.offset_secs(self.utc_secs()),
+            None => i64::from(self.state.utc_offset_min) * 60,
+        }
+    }
+
+    /// Lets the device's time zone be picked, if it has one, and has the clocks follow it.
+    pub fn set_time_zone(&mut self, zone: Option<TimeZone>) {
+        if let Some(zone) = &zone {
+            zone.enable();
+        }
+        self.zone = zone;
+    }
+
+    fn open_time_zone(&mut self) {
+        if let Some(zone) = &self.zone {
+            self.side = Some(SidePage::Zones(ZonePicker::new(zone)));
+        }
+    }
+
+    /// The notes of the release this start is the first of, if the card kept any.
+    fn show_whats_new(&mut self, root: &Path) {
+        if let Some((version, notes)) = crate::release_notes::due(root) {
+            crate::release_notes::mark_shown(root, &version);
+            self.open_notes(&format!("What's new in {version}"), &notes);
+        }
+    }
+
+    fn open_notes(&mut self, title: &str, markdown: &str) {
+        let text = crate::release_notes::plain(markdown);
+        self.side = Some(SidePage::Notes(Notes::new(title, &text)));
+    }
+
+    /// A press on the page over the others: a pick is made, or the page closes.
+    fn side_input(&mut self, action: Action) {
+        let Some(side) = &mut self.side else {
+            return;
+        };
+        match side.input(action) {
+            Step::Stay => {}
+            Step::Close => self.side = None,
+            Step::Pick(name) => {
+                let Some(zone) = &self.zone else {
+                    return;
+                };
+                let set = zone.set(&name);
+                let offset = zone.offset_secs(self.utc_secs()) / 60;
+                match (set, &mut self.side) {
+                    (Ok(()), _) => {
+                        // Kept in step, for a card that is later run where there is no zone.
+                        self.state.utc_offset_min = offset as i16;
+                        self.persist();
+                        self.side = None;
+                    }
+                    (Err(e), Some(SidePage::Zones(picker))) => picker.note = Some(e),
+                    _ => {}
+                }
+            }
+        }
     }
 
     fn utc_secs(&self) -> i64 {
@@ -1779,8 +1941,15 @@ impl App {
         if self.single_cart() {
             hidden.push(QuickRow::ExitGame);
         }
+        if !self.has_save_backups || self.hardcore() || self.link_active() {
+            hidden.push(QuickRow::SaveBackups);
+        }
         if self.disks.0 < 2 {
             hidden.push(QuickRow::Disc);
+        }
+        // A game with no cheat file has nothing to switch, and hardcore allows none.
+        if self.cheats.is_empty() || self.hardcore() {
+            hidden.push(QuickRow::Cheats);
         }
         if !self.state.wifi {
             hidden.push(QuickRow::PlayCast);
@@ -1869,8 +2038,9 @@ impl App {
             }),
             QuickRow::Rumble => Some(QuickValue::flag(self.state.rumble)),
             QuickRow::DpadStick => Some(QuickValue::flag(self.state.dpad_stick)),
+            QuickRow::ShowFps => Some(QuickValue::flag(self.state.show_fps)),
             QuickRow::LeftStick => Some(QuickValue::flag(self.state.left_stick_dpad)),
-            QuickRow::Controls => None,
+            QuickRow::Controls | QuickRow::Cheats => None,
             QuickRow::AutoCores => Some(QuickValue::flag(self.state.auto_cores)),
             QuickRow::ArtAsleep => Some(QuickValue::flag(self.state.art_asleep)),
             QuickRow::Hardcore => Some(QuickValue::flag(self.state.hardcore)),
@@ -1886,6 +2056,11 @@ impl App {
                 false => QuickValue::Hours24,
             }),
             QuickRow::Recents => Some(if self.state.show_recents {
+                QuickValue::Show
+            } else {
+                QuickValue::Hide
+            }),
+            QuickRow::ShowHidden => Some(if self.state.show_hidden {
                 QuickValue::Show
             } else {
                 QuickValue::Hide
@@ -1912,6 +2087,7 @@ impl App {
                 QuickValue::Show
             }),
             QuickRow::DateTime
+            | QuickRow::TimeZone
             | QuickRow::Theme
             | QuickRow::About
             | QuickRow::Screen
@@ -1920,6 +2096,7 @@ impl App {
             | QuickRow::Wallpaper
             | QuickRow::Resume
             | QuickRow::States
+            | QuickRow::SaveBackups
             | QuickRow::Settings
             | QuickRow::ExitGame
             | QuickRow::PlayScreen
@@ -1939,12 +2116,14 @@ impl App {
             | QuickRow::Services
             | QuickRow::Updates
             | QuickRow::Cores
+            | QuickRow::Bios
             | QuickRow::GameArt
             | QuickRow::Romm
             | QuickRow::Achievements
             | QuickRow::TrophyRoom
             | QuickRow::Retroshelf
             | QuickRow::Playtime
+            | QuickRow::CartStudio
             | QuickRow::Kiosk
             | QuickRow::Power
             | QuickRow::Restart
@@ -2472,7 +2651,10 @@ impl App {
             WallpaperPick::File(_) | WallpaperPick::Random
         );
         // A disc is only swapped from inside a game.
-        let mut hidden = vec![QuickRow::Disc];
+        let mut hidden = vec![QuickRow::Disc, QuickRow::Cheats];
+        if self.zone.is_none() {
+            hidden.push(QuickRow::TimeZone);
+        }
         if !self.state.wifi {
             hidden.extend([QuickRow::WifiNetworks, QuickRow::Cast, QuickRow::Upload]);
         }
@@ -2489,6 +2671,9 @@ impl App {
         }
         if !self.external_display {
             hidden.push(QuickRow::TvSound);
+        }
+        if !self.can_open_studio_browser() {
+            hidden.push(QuickRow::CartStudio);
         }
         // The Game Boy family's pages are always there; another system's only once the card
         // holds a game for it.
@@ -2540,6 +2725,14 @@ impl App {
         self.about_face = Some(face);
     }
 
+    pub fn about_flipped(&self) -> bool {
+        self.about_back
+    }
+
+    pub fn about_flip_progress(&self) -> f32 {
+        self.about_flip
+    }
+
     pub fn set_clock_faces(&mut self, line: TexId, hint: TexId) {
         self.clock_faces = Some((line, hint));
     }
@@ -2564,6 +2757,41 @@ impl App {
     pub fn set_cart_shadow(&mut self, mould: Mould, face: TexId) {
         for (_, shelf) in &mut self.shelves {
             shelf.set_shadow(mould, face);
+        }
+    }
+
+    /// Moulds used by carts on the active shelf, for eager shadow upload at boot.
+    pub fn active_moulds(&self) -> Vec<Mould> {
+        let mut out = Vec::new();
+        let Some((_, shelf)) = self.shelves.get(self.shelf_at) else {
+            return out;
+        };
+        for p in shelf.carts.iter().map(|c| c.platform) {
+            Self::push_platform_moulds(&mut out, p);
+        }
+        out
+    }
+
+    /// Moulds used by any shelf on the card, prioritized ahead of unused moulds during async boot.
+    pub fn present_moulds(&self) -> Vec<Mould> {
+        let mut out = Vec::new();
+        for (rack, _) in &self.shelves {
+            if let Rack::Of(p) = rack {
+                Self::push_platform_moulds(&mut out, *p);
+            }
+        }
+        out
+    }
+
+    fn push_platform_moulds(out: &mut Vec<Mould>, platform: Platform) {
+        let moulds: &[Mould] = match platform {
+            Platform::Gb | Platform::Gbc => &[Mould::Notched, Mould::Rounded],
+            _ => &[Mould::of(platform)],
+        };
+        for &m in moulds {
+            if !out.contains(&m) {
+                out.push(m);
+            }
         }
     }
 
@@ -3697,14 +3925,6 @@ impl App {
         self.external_display = on;
     }
 
-    pub fn core_picker(&self) -> Option<Core> {
-        self.core_picker.map(|p| p.seat())
-    }
-
-    pub fn core_picker_chip(&self) -> Option<Chip> {
-        self.core_picker.map(|p| p.chip(self.now()))
-    }
-
     pub fn game_menu_open(&self) -> bool {
         self.game_menu.is_some()
     }
@@ -3757,8 +3977,10 @@ impl App {
     pub fn game_page_open(&self) -> bool {
         self.core_options.is_some()
             || self.game_cast.is_some()
+            || self.save_backups.is_some()
             || self.controls_over_game()
             || self.shader_params_over_game()
+            || self.cheats_page.is_some()
     }
 
     fn controls_over_game(&self) -> bool {
@@ -3913,6 +4135,64 @@ impl App {
             cursor: c.cursor,
             rows,
             legends: vec![back_legend(), Legend::new(ButtonLegend::Right, "Change")],
+        }
+    }
+
+    /// Gives the game its cheats, as they were left, for the Cheats page to list. Hardcore
+    /// achievements allow none, so a hardcore game is given none.
+    pub fn set_cheats(&mut self, cheats: Vec<crate::cheats::Cheat>) {
+        self.cheats = cheats;
+        self.cheats_page = None;
+        self.cheats_pending = false;
+    }
+
+    /// The game's cheats once the player has changed one, for the session to give the core and
+    /// keep.
+    pub fn take_cheats_changed(&mut self) -> Option<Vec<crate::cheats::Cheat>> {
+        std::mem::take(&mut self.cheats_pending).then(|| self.cheats.clone())
+    }
+
+    fn cheats_input(&mut self, cursor: usize, action: Action) {
+        let n = self.cheats.len();
+        if n == 0 {
+            self.cheats_page = None;
+            return;
+        }
+        let cursor = cursor.min(n - 1);
+        self.cheats_page = Some(cursor);
+        match action {
+            Action::GbaDown(Btn::Up) => self.cheats_page = Some((cursor + n - 1) % n),
+            Action::GbaDown(Btn::Down) => self.cheats_page = Some((cursor + 1) % n),
+            Action::GbaDown(Btn::Left | Btn::Right | Btn::A)
+            | Action::ShelfLeft
+            | Action::ShelfRight => {
+                self.cheats[cursor].enabled = !self.cheats[cursor].enabled;
+                self.cheats_pending = true;
+            }
+            Action::GbaDown(Btn::B) | Action::QuickMenu => {
+                self.cheats_page = None;
+                self.in_game_menu = Some(QuickRow::Cheats);
+            }
+            _ => {}
+        }
+    }
+
+    fn cheats_list(&self, cursor: usize) -> ListPage {
+        ListPage {
+            title: "Cheats".into(),
+            status: self.core().text().into(),
+            cursor: cursor.min(self.cheats.len().saturating_sub(1)),
+            rows: self
+                .cheats
+                .iter()
+                .map(|c| ListRow {
+                    label: c.desc.clone(),
+                    detail: if c.enabled { "On" } else { "Off" }.into(),
+                    bars: None,
+                    icon: None,
+                })
+                .collect(),
+            legends: vec![back_legend(), Legend::new(ButtonLegend::A, "Toggle")],
         }
     }
 
@@ -4085,10 +4365,9 @@ impl App {
                 .count()
         };
         let (depth, spot) = match &self.phase {
-            Phase::Shelf => match (&self.core_picker, &self.letters) {
-                (Some(picker), _) => (1, format!("{:?}", picker.seat())),
-                (None, Some(letters)) if !letters.closing() => (1, letters.lit().to_string()),
-                (None, _) => (0, self.shelf().index.to_string()),
+            Phase::Shelf => match &self.letters {
+                Some(letters) if !letters.closing() => (1, letters.lit().to_string()),
+                _ => (0, self.shelf().index.to_string()),
             },
             Phase::QuickMenu { row } => (1 + hops(*row), format!("{row:?}")),
             Phase::About => (2, String::new()),
@@ -4101,6 +4380,8 @@ impl App {
             | Phase::CoreDownloads { cursor }
             | Phase::GameArt { cursor, .. } => (3, cursor.to_string()),
             Phase::Cores { cursor } | Phase::Search { cursor } => (1, cursor.to_string()),
+            Phase::Bios { cursor } => (1, cursor.to_string()),
+            Phase::Info { page } => (1, page.to_string()),
             Phase::Kiosk { page } => (3, format!("{page:?}")),
             Phase::Romm { page, .. } => (
                 match page {
@@ -4222,9 +4503,40 @@ impl App {
         self.buzz.take()
     }
 
+    pub fn take_screenshot_due(&mut self) -> bool {
+        std::mem::take(&mut self.screenshot_due)
+    }
+
+    pub fn screenshot_saved(&mut self, ok: bool) {
+        let toast = match ok {
+            true => Toast::ScreenshotSaved,
+            false => Toast::ScreenshotFailed,
+        };
+        self.hud.toast(toast, self.now());
+        if ok {
+            self.buzz(BUZZ_TOGGLE_MS, 0);
+            if let Some(apps) = &mut self.apps {
+                apps.refresh_pictures();
+            }
+        }
+    }
+
     fn act(&mut self, action: Action) {
         self.track_held_dir(action);
+        if self.launch_error.is_some()
+            && matches!(action, Action::GbaDown(_))
+            && matches!(self.phase, Phase::Shelf)
+        {
+            self.launch_error = None;
+            return;
+        }
         match action {
+            Action::Screenshot => {
+                if !matches!(self.phase, Phase::Doze { .. }) {
+                    self.screenshot_due = true;
+                }
+                return;
+            }
             Action::LidClose | Action::LidOpen if self.external_display => return,
             Action::LidClose => return self.doze(),
             Action::LidOpen => return self.wake(),
@@ -4278,8 +4590,20 @@ impl App {
                 _ => self.shelf_mut().release_right(),
             }
         }
+        if self.studio.is_some() {
+            return self.studio_input(action);
+        }
+        if self.studio_browser.is_some() && !matches!(self.phase, Phase::Keyboard { .. }) {
+            return self.studio_browser_input(action);
+        }
         if self.game_menu.is_some() {
             return self.game_menu_input(action);
+        }
+        if self.side.is_some() {
+            if action != Action::Eject {
+                return self.side_input(action);
+            }
+            self.side = None;
         }
         if self.controls.is_some() {
             if action != Action::Eject {
@@ -4299,6 +4623,18 @@ impl App {
             }
             self.core_options = None;
         }
+        if let (Some(cursor), Phase::Playing { .. }) = (self.cheats_page, &self.phase) {
+            if action != Action::Eject {
+                return self.cheats_input(cursor, action);
+            }
+            self.cheats_page = None;
+        }
+        if self.save_backups.is_some() && matches!(self.phase, Phase::Playing { .. }) {
+            if action != Action::Eject {
+                return self.save_backups_input(action);
+            }
+            self.save_backups = None;
+        }
         if let (Some(cursor), Phase::Playing { .. }) = (self.game_cast, &self.phase) {
             if action != Action::Eject {
                 return self.game_cast_input(cursor, action);
@@ -4314,10 +4650,7 @@ impl App {
         match self.phase {
             Phase::Shelf => match action {
                 _ if self.letters_open() => self.letters_input(action),
-                Action::GbaDown(Btn::Start) if !self.kiosk.active && self.core_picker.is_none() => {
-                    self.open_core_picker()
-                }
-                _ if self.core_picker.is_some() => self.core_picker_input(action),
+                Action::GbaDown(Btn::Start) if !self.kiosk.active => self.open_core_list(),
                 Action::GbaDown(Btn::Up) => self.jump_letter(-1),
                 Action::GbaDown(Btn::Down) => self.jump_letter(1),
                 Action::ShelfLeft => self.shelf_mut().hold_left(now),
@@ -4342,11 +4675,21 @@ impl App {
                 Action::GbaDown(Btn::R1) => self.switch_shelf(1),
                 Action::GbaDown(Btn::Y) if !self.kiosk.active => self.toggle_favorite(),
                 Action::GbaDown(Btn::X) => self.open_search(false),
+                Action::GbaDown(Btn::B) if self.kiosk.active => self.open_info(),
+                Action::GbaDown(Btn::B) => self.hide_held = Some(now),
+                Action::GbaUp(Btn::B) => {
+                    if self.hide_held.take().is_some() {
+                        self.open_info();
+                    }
+                }
                 Action::GbaDown(Btn::Select)
                     if !self.kiosk.active && self.update_offer().is_some() =>
                 {
                     self.update_seen = true;
                     self.phase = Phase::Updates { cursor: 0 };
+                }
+                Action::GbaDown(Btn::Select) if self.can_open_studio() => {
+                    self.open_studio();
                 }
                 _ => {}
             },
@@ -4365,7 +4708,10 @@ impl App {
                 Action::GameMenu => self.game_menu_shortcut(),
                 Action::CoreOptions => self.core_options_wanted = true,
                 Action::QuickMenu | Action::Polaroids if !self.may_pause() => {}
-                Action::QuickMenu => self.tap_in_game_menu(Some(QuickRow::PLAY[0])),
+                Action::QuickMenu => {
+                    self.refresh_save_backups();
+                    self.tap_in_game_menu(Some(QuickRow::PLAY[0]))
+                }
                 Action::Polaroids => self.double_tap_states(),
                 Action::SaveState => self.save_state(),
                 Action::LoadState => self.load_newest(),
@@ -4387,7 +4733,9 @@ impl App {
                     row: QuickRow::About,
                 }
             }
-            Phase::About if action == Action::GbaDown(Btn::X) => self.begin_restart(),
+            Phase::About if action == Action::GbaDown(Btn::X) => {
+                self.about_back = !self.about_back;
+            }
             Phase::QuickMenu { row } => self.quick_menu_input(row, action),
             Phase::Networks { cursor, .. } => self.networks_input(cursor, action),
             Phase::Devices { cursor } => self.devices_input(cursor, action),
@@ -4404,7 +4752,9 @@ impl App {
             Phase::Playtime { cursor, sort } => self.playtime_input(cursor, sort, action),
             Phase::Retroshelf { page, .. } => self.retroshelf_input(page, action),
             Phase::Cores { cursor } => self.cores_input(cursor, action),
+            Phase::Bios { cursor } => self.bios_input(cursor, action),
             Phase::Search { cursor } => self.search_input(cursor, action),
+            Phase::Info { page } => self.info_input(page, action),
             Phase::Kiosk { page } => self.kiosk_input(page, action),
             Phase::Trophies(_) => self.trophies_input(action),
             Phase::Keyboard { .. } => self.keyboard_input(action),
@@ -4665,6 +5015,22 @@ impl App {
             .collect()
     }
 
+    /// The games Game Art has work for: those with no label, and those with one but no info yet,
+    /// which it fills in without touching the label.
+    fn art_wanted(&self, platform: Option<Platform>) -> Vec<Cart> {
+        let info = matches!(self.ss_state, SsState::On(_)) && !self.romm_conf.art_from_romm();
+        let asked = |c: &Cart| {
+            self.root
+                .as_deref()
+                .is_none_or(|root| crate::info::asked(root, c.platform, &c.stem))
+        };
+        self.art_carts(platform)
+            .into_iter()
+            .filter(|(c, has)| !has || (info && c.label.is_some() && !asked(c)))
+            .map(|(c, _)| c)
+            .collect()
+    }
+
     /// Saves a ScreenScraper login typed in on the device; a note if it could not be.
     fn save_ss_login(&mut self, user: &str, password: &str) -> Option<String> {
         let root = self.root.clone()?;
@@ -4714,12 +5080,7 @@ impl App {
             }
             Action::GbaDown(Btn::A) if !self.scrape_view.running => {
                 let which = cursor.checked_sub(1).map(|i| platforms[i]);
-                let missing: Vec<Cart> = self
-                    .art_carts(which)
-                    .into_iter()
-                    .filter(|(_, has)| !has)
-                    .map(|(c, _)| c)
-                    .collect();
+                let missing = self.art_wanted(which);
                 if missing.is_empty() {
                     (cursor, Some("Every game here has a label".to_string()))
                 } else {
@@ -5436,7 +5797,8 @@ impl App {
     }
 
     fn playtime_page(&self, cursor: usize, sort: PlaytimeSort) -> slot_ui::PlaytimePage {
-        let now = crate::playtime::now_unix();
+        let off = self.wall_offset_secs();
+        let now = crate::playtime::now_unix() + off;
         let ranked = self.playtime.ranked(sort);
         let max_secs = ranked
             .iter()
@@ -5464,7 +5826,10 @@ impl App {
                     1 => "1 play".into(),
                     n => format!("{n} plays"),
                 };
-                let when = crate::playtime::format_last_played(g.last_played, now);
+                let when = crate::playtime::format_last_played(
+                    g.last_played + off * i64::from(g.last_played > 0),
+                    now,
+                );
                 let detail = match (plays.is_empty(), when.is_empty()) {
                     (false, false) => format!("{plays} · {when}"),
                     (false, true) => plays,
@@ -5729,6 +6094,12 @@ impl App {
                 self.with_updates(Updates::check);
                 cursor
             }
+            Action::GbaDown(Btn::X) => {
+                if let Some((version, notes)) = self.release_notes_of(parts[cursor]) {
+                    self.open_notes(&format!("What's new in {version}"), &notes);
+                }
+                cursor
+            }
             Action::GbaDown(Btn::A) => {
                 let part = parts[cursor];
                 match self.updates_view.track(part).map(|t| &t.stage) {
@@ -5749,6 +6120,17 @@ impl App {
             _ => return,
         };
         self.phase = Phase::Updates { cursor };
+    }
+
+    /// The release found for `part`, if it is a newer one that came with notes.
+    fn release_notes_of(&self, part: Part) -> Option<(String, String)> {
+        let track = self.updates_view.track(part)?;
+        match (&track.stage, &track.notes) {
+            (Stage::Available(v) | Stage::Ready(v), Some(notes)) => {
+                Some((v.clone(), notes.clone()))
+            }
+            _ => None,
+        }
     }
 
     fn updates_page(&self, cursor: usize) -> ListPage {
@@ -5811,6 +6193,12 @@ impl App {
             .get(cursor.min(parts.len().saturating_sub(1)))
             .and_then(|p| v.track(*p));
         let mut legends = vec![back_legend()];
+        let notes = parts
+            .get(cursor.min(parts.len().saturating_sub(1)))
+            .is_some_and(|p| self.release_notes_of(*p).is_some());
+        if notes {
+            legends.push(Legend::new(ButtonLegend::X, "What's New"));
+        }
         match picked.map(|t| &t.stage) {
             Some(Stage::Checking | Stage::Downloading(..) | Stage::Verifying(_)) => {}
             Some(Stage::Available(version)) => {
@@ -5840,39 +6228,92 @@ impl App {
 
     fn core_downloads_input(&mut self, cursor: usize, action: Action) {
         let cores = downloadable_cores();
-        let n = cores.len();
+        let custom = self
+            .root
+            .as_deref()
+            .map(slot_store::read_custom_cores)
+            .unwrap_or_default();
+        let add_idx = cores.len() + custom.len();
+        let n = add_idx + 1;
         let cursor = cursor.min(n - 1);
-        let core = cores[cursor];
-        let v = &self.cores_view;
-        let (pending, installed) = (v.pending(core), v.installed(core));
-        let wanted = !pending && (!installed || v.outdated(core));
-        let cursor = match action {
-            Action::GbaDown(Btn::Up) => (cursor + n - 1) % n,
-            Action::GbaDown(Btn::Down) => (cursor + 1) % n,
-            Action::GbaDown(Btn::A) if wanted => {
-                self.with_cores(|c| c.download(core));
-                cursor
+        let open_github = |app: &mut Self, cur: usize| {
+            app.phase = Phase::Keyboard {
+                keys: Keyboard::new(
+                    KeyLayout::General,
+                    "Add Core from GitHub",
+                    Some("Enter owner/repo or GitHub release URL"),
+                    "",
+                ),
+                typing: Typing::CustomCoreRepo,
+                cursor: cur,
+            };
+        };
+        match action {
+            Action::GbaDown(Btn::Up) => {
+                self.phase = Phase::CoreDownloads {
+                    cursor: (cursor + n - 1) % n,
+                };
             }
-            Action::GbaDown(Btn::X) if installed && !pending => {
-                self.with_cores(|c| c.remove(core));
-                cursor
+            Action::GbaDown(Btn::Down) => {
+                self.phase = Phase::CoreDownloads {
+                    cursor: (cursor + 1) % n,
+                };
+            }
+            Action::GbaDown(Btn::Y) if self.custom_core_rx.is_none() => {
+                open_github(self, cursor);
+            }
+            Action::GbaDown(Btn::A) if cursor == add_idx && self.custom_core_rx.is_none() => {
+                open_github(self, cursor);
+            }
+            Action::GbaDown(Btn::A) if cursor < cores.len() => {
+                let core = cores[cursor];
+                let v = &self.cores_view;
+                let (pending, installed) = (v.pending(core), v.installed(core));
+                let wanted = !pending && (!installed || v.outdated(core));
+                if wanted {
+                    self.custom_core_note = None;
+                    self.with_cores(|c| c.download(core));
+                }
+                self.phase = Phase::CoreDownloads { cursor };
+            }
+            Action::GbaDown(Btn::X) if cursor < cores.len() => {
+                let core = cores[cursor];
+                if self.cores_view.installed(core) && !self.cores_view.pending(core) {
+                    self.custom_core_note = None;
+                    self.with_cores(|c| c.remove(core));
+                }
+                self.phase = Phase::CoreDownloads { cursor };
+            }
+            Action::GbaDown(Btn::X) if cursor >= cores.len() && cursor < add_idx => {
+                let c = &custom[cursor - cores.len()];
+                if let Some(root) = self.root.clone() {
+                    let _ = slot_store::remove_custom_core(&root, &c.id);
+                    self.custom_core_note = Some(format!("Removed {}", c.name));
+                }
+                self.phase = Phase::CoreDownloads {
+                    cursor: cursor.min(n.saturating_sub(2)),
+                };
             }
             Action::GbaDown(Btn::B) | Action::QuickMenu => {
                 self.phase = Phase::QuickMenu {
                     row: QuickRow::Cores,
                 };
-                return;
             }
-            _ => return,
-        };
-        self.phase = Phase::CoreDownloads { cursor };
+            _ => {}
+        }
     }
 
     fn core_downloads_page(&self, cursor: usize) -> ListPage {
         let v = &self.cores_view;
         let cores = downloadable_cores();
-        let cursor = cursor.min(cores.len() - 1);
-        let rows = cores
+        let custom = self
+            .root
+            .as_deref()
+            .map(slot_store::read_custom_cores)
+            .unwrap_or_default();
+        let add_idx = cores.len() + custom.len();
+        let cursor = cursor.min(add_idx);
+        let mut rows: Vec<ListRow> = cores
             .iter()
             .map(|&c| ListRow {
                 label: c.text().into(),
@@ -5888,25 +6329,76 @@ impl App {
                 icon: None,
             })
             .collect();
-        let status = if let Some((c, _)) = v.downloading {
+        for c in &custom {
+            let plats: String = c
+                .platforms
+                .iter()
+                .map(|p| p.dir_name())
+                .collect::<Vec<_>>()
+                .join(", ");
+            rows.push(ListRow {
+                label: format!("{} (Custom)", c.name),
+                detail: if plats.is_empty() {
+                    c.tag.clone().unwrap_or_else(|| "Custom".into())
+                } else {
+                    plats
+                },
+                bars: None,
+                icon: None,
+            });
+        }
+        rows.push(ListRow {
+            label: "Add Core from GitHub...".into(),
+            detail: if self.custom_core_rx.is_some() {
+                "Checking...".into()
+            } else {
+                "URL or owner/repo".into()
+            },
+            bars: None,
+            icon: None,
+        });
+
+        let status = if self.custom_core_rx.is_some() {
+            "Validating GitHub release...".into()
+        } else if let Some((c, _)) = v.downloading {
             format!("Downloading {}...", c.text())
+        } else if let Some(note) = &self.custom_core_note {
+            note.clone()
         } else if let Some(e) = &v.error {
             e.clone()
         } else if v.checking {
             "Checking for cores...".into()
         } else {
             let have = cores.iter().filter(|c| v.installed(**c)).count();
-            format!("{have} of {} downloaded", cores.len())
+            if custom.is_empty() {
+                format!("{have} of {} downloaded", cores.len())
+            } else {
+                format!(
+                    "{have} of {} downloaded · {} custom",
+                    cores.len(),
+                    custom.len()
+                )
+            }
         };
-        let core = cores[cursor];
+
         let mut legends = vec![back_legend()];
-        if v.installed(core) && !v.pending(core) {
+        if cursor < cores.len() {
+            let core = cores[cursor];
+            if v.installed(core) && !v.pending(core) {
+                legends.push(Legend::new(ButtonLegend::X, "Remove"));
+            }
+            if !v.pending(core) && !v.installed(core) {
+                legends.push(Legend::new(ButtonLegend::A, "Download"));
+            } else if !v.pending(core) && v.outdated(core) {
+                legends.push(Legend::new(ButtonLegend::A, "Update"));
+            }
+        } else if cursor < add_idx {
             legends.push(Legend::new(ButtonLegend::X, "Remove"));
+        } else if self.custom_core_rx.is_none() {
+            legends.push(Legend::new(ButtonLegend::A, "Add"));
         }
-        if !v.pending(core) && !v.installed(core) {
-            legends.push(Legend::new(ButtonLegend::A, "Download"));
-        } else if !v.pending(core) && v.outdated(core) {
-            legends.push(Legend::new(ButtonLegend::A, "Update"));
+        if self.custom_core_rx.is_none() {
+            legends.push(Legend::new(ButtonLegend::Y, "GitHub"));
         }
         ListPage {
             title: "Cores".into(),
@@ -6100,6 +6592,10 @@ impl App {
                     format!("{name} is the {} bezel now", platform.name())
                 }
                 Landed::Bezel(_, name) => format!("{name} is beside its bezel"),
+                Landed::Core(name) => {
+                    self.buzz(35, 0);
+                    format!("{name} core installed")
+                }
                 // A port or an app's file may have landed where a shelf reads.
                 Landed::File(path) => {
                     self.rescan();
@@ -6246,6 +6742,74 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Looks for the playing game's save backups, as its menu opens.
+    fn refresh_save_backups(&mut self) {
+        self.has_save_backups = match (&self.root, self.seated()) {
+            (Some(root), Some(stem)) => {
+                !crate::save_backups::list(root, self.platform, stem).is_empty()
+            }
+            _ => false,
+        };
+    }
+
+    fn open_save_backups(&mut self) {
+        let (Some(root), Some(stem)) = (&self.root, self.seated()) else {
+            return self.refuse();
+        };
+        let entries = crate::save_backups::list(root, self.platform, stem);
+        if entries.is_empty() {
+            return self.refuse();
+        }
+        self.in_game_menu = None;
+        self.save_backups = Some(crate::save_backups::Picker::new(entries));
+    }
+
+    fn save_backups_input(&mut self, action: Action) {
+        use crate::save_backups::Step;
+        let Some(picker) = &mut self.save_backups else {
+            return;
+        };
+        match picker.input(action) {
+            Step::Stay => {}
+            Step::Close => {
+                self.save_backups = None;
+                self.in_game_menu = Some(QuickRow::SaveBackups);
+            }
+            Step::Restore(backup) => {
+                self.save_backups = None;
+                self.restore_save(&backup);
+            }
+        }
+    }
+
+    /// Puts a backup in as the save and has the session start the game again, so the core
+    /// reads it: the running game would write its own save over it at the next flush.
+    fn restore_save(&mut self, backup: &crate::save_backups::Backup) {
+        self.settle_saves();
+        let (Some(root), Some(stem)) = (&self.root, self.seated()) else {
+            return self.refuse();
+        };
+        match crate::save_backups::restore(root, self.platform, self.core, stem, backup) {
+            Ok(()) => {
+                eprintln!(
+                    "slot: save backup: {stem} restored from {}",
+                    backup.path.display()
+                );
+                self.in_game_menu = None;
+                self.restart_core = true;
+            }
+            Err(e) => {
+                eprintln!("slot: save backup: {stem}: could not restore: {e}");
+                self.refuse();
+            }
+        }
+    }
+
+    /// Whether a save was just put back, for the session to start the game again.
+    pub fn take_restart_core(&mut self) -> bool {
+        std::mem::take(&mut self.restart_core)
     }
 
     /// The TVs page over a game, which goes back to the game's menu.
@@ -6502,6 +7066,7 @@ impl App {
                         }
                         Phase::Apps
                     }
+                    Typing::CustomCoreRepo => Phase::CoreDownloads { cursor },
                     _ => Phase::Networks { cursor, note: None },
                 };
             }
@@ -6512,6 +7077,15 @@ impl App {
                         apps.typed(text);
                     }
                     self.phase = Phase::Apps;
+                }
+                Typing::CustomCoreRepo => {
+                    if let Err(e) = crate::custom_cores::parse_github_spec(&text) {
+                        self.refuse_keyboard(&e);
+                        return;
+                    }
+                    self.held_dir = None;
+                    self.start_github_core_install(text);
+                    self.phase = Phase::CoreDownloads { cursor };
                 }
                 Typing::Hostname => {
                     if !crate::baseos::valid_hostname(&text) {
@@ -6537,7 +7111,9 @@ impl App {
                 }
                 Typing::Search { .. } => {
                     if text.trim().is_empty() {
-                        return;
+                        self.held_dir = None;
+                        self.phase = Phase::Shelf;
+                        return self.random_game();
                     }
                     self.held_dir = None;
                     self.search_for(&text);
@@ -6724,6 +7300,9 @@ impl App {
 
     /// The page the frontend should draw for the phase, if it is one slot lays out whole.
     pub fn page_model(&self) -> Option<PageModel> {
+        if let Some(side) = &self.side {
+            return Some(side.model());
+        }
         if let Some(c) = &self.controls {
             return Some(PageModel::List(self.controls_page(c)));
         }
@@ -6733,6 +7312,14 @@ impl App {
         if let (Some((options, cursor)), Phase::Playing { .. }) = (&self.core_options, &self.phase)
         {
             return Some(PageModel::List(self.core_options_page(options, *cursor)));
+        }
+        if let (Some(cursor), Phase::Playing { .. }) = (self.cheats_page, &self.phase) {
+            return Some(PageModel::List(self.cheats_list(cursor)));
+        }
+        if let (Some(picker), Phase::Playing { .. }) = (&self.save_backups, &self.phase) {
+            return Some(PageModel::List(
+                picker.page(self.wall_secs() - self.utc_secs()),
+            ));
         }
         if let (Some(cursor), Phase::Playing { .. }) = (self.game_cast, &self.phase) {
             return Some(PageModel::List(self.cast_page(cursor)));
@@ -6751,7 +7338,9 @@ impl App {
                 Some(PageModel::List(self.core_downloads_page(*cursor)))
             }
             Phase::Cores { cursor } => self.cores_page(*cursor).map(PageModel::List),
+            Phase::Bios { cursor } => Some(PageModel::List(self.bios_page(*cursor))),
             Phase::Search { cursor } => Some(PageModel::List(self.search_page(*cursor))),
+            Phase::Info { page } => self.info_page(*page).map(|(p, _)| PageModel::Text(p)),
             Phase::Kiosk { page } => Some(PageModel::List(self.kiosk_list_page(*page))),
             Phase::Trophies(t) if t.picker.is_some() => Some(PageModel::List(t.picker_page())),
             Phase::GameArt { cursor, note } => Some(PageModel::List(
@@ -6965,12 +7554,17 @@ impl App {
         match row {
             QuickRow::Resume => self.in_game_menu = None,
             QuickRow::States => self.open_states(),
+            QuickRow::SaveBackups => self.open_save_backups(),
             QuickRow::PlayCast => {
                 self.in_game_menu = None;
                 self.game_cast = Some(0);
                 self.with_cast(Cast::search);
             }
             QuickRow::ExitGame => self.eject(),
+            QuickRow::Cheats => {
+                self.in_game_menu = None;
+                self.cheats_page = Some(0);
+            }
             QuickRow::Controls => self.open_controls(),
             QuickRow::ShaderParams => self.open_shader_params(self.playing_platform(), true),
             _ => {
@@ -7042,11 +7636,19 @@ impl App {
             QuickRow::SleepAfter | QuickRow::PowerOffAfter | QuickRow::BootLogo => {
                 self.change_setting(row, true)
             }
+            QuickRow::TimeZone => self.open_time_zone(),
             QuickRow::DateTime => {
-                self.phase = clock_screen(self.utc_secs(), self.state.utc_offset_min, true);
+                let offset = (self.wall_offset_secs() / 60) as i16;
+                self.phase = clock_screen(self.utc_secs(), offset, true);
             }
-            QuickRow::About => self.phase = Phase::About,
+            QuickRow::About => {
+                self.about_back = false;
+                self.about_flip = 0.0;
+                self.phase = Phase::About;
+            }
             QuickRow::Controls => self.open_controls(),
+            // Only in a game, where its page opens from the game's menu.
+            QuickRow::Cheats => {}
             QuickRow::Services => {
                 self.phase = Phase::Services {
                     cursor: 0,
@@ -7067,6 +7669,9 @@ impl App {
             }
             QuickRow::Playtime => {
                 self.open_playtime(0, PlaytimeSort::MostPlayed);
+            }
+            QuickRow::CartStudio => {
+                self.open_studio_browser();
             }
             QuickRow::Retroshelf => {
                 self.phase = Phase::Retroshelf {
@@ -7106,6 +7711,9 @@ impl App {
                 if self.cores_view.listed.is_none() {
                     self.with_cores(CoreDownloads::check);
                 }
+            }
+            QuickRow::Bios => {
+                self.open_bios(0);
             }
             QuickRow::Upload => self.open_upload(),
             QuickRow::Cast => {
@@ -7172,6 +7780,7 @@ impl App {
             | QuickRow::RunAhead
             | QuickRow::Rumble
             | QuickRow::DpadStick
+            | QuickRow::ShowFps
             | QuickRow::LeftStick
             | QuickRow::AutoCores
             | QuickRow::ArtAsleep
@@ -7182,12 +7791,14 @@ impl App {
             | QuickRow::Haptics
             | QuickRow::TvSound
             | QuickRow::Recents
+            | QuickRow::ShowHidden
             | QuickRow::ShowTitles
             | QuickRow::Wallpaper
             | QuickRow::WallpaperTint
             | QuickRow::BatteryDisplay
             | QuickRow::Resume
             | QuickRow::States
+            | QuickRow::SaveBackups
             | QuickRow::PlayCast
             | QuickRow::Settings
             | QuickRow::ExitGame
@@ -7328,6 +7939,12 @@ impl App {
             self.persist();
             return;
         }
+        if row == QuickRow::ShowHidden {
+            self.state.show_hidden = !self.state.show_hidden;
+            self.apply_kiosk_filter();
+            self.persist();
+            return;
+        }
         let s = &mut self.state;
         match row {
             QuickRow::SleepAfter => {
@@ -7352,6 +7969,7 @@ impl App {
             }
             QuickRow::Rumble => s.rumble = !s.rumble,
             QuickRow::DpadStick => s.dpad_stick = !s.dpad_stick,
+            QuickRow::ShowFps => s.show_fps = !s.show_fps,
             QuickRow::LeftStick => s.left_stick_dpad = !s.left_stick_dpad,
             QuickRow::AutoCores => s.auto_cores = !s.auto_cores,
             QuickRow::ArtAsleep => s.art_asleep = !s.art_asleep,
@@ -7378,14 +7996,17 @@ impl App {
             QuickRow::BatteryDisplay => s.battery_display = s.battery_display.step(right),
             QuickRow::Wallpaper
             | QuickRow::Recents
+            | QuickRow::ShowHidden
             | QuickRow::ShowTitles
             | QuickRow::DateTime
+            | QuickRow::TimeZone
             | QuickRow::About
             | QuickRow::Screen
             | QuickRow::Game
             | QuickRow::General
             | QuickRow::Resume
             | QuickRow::States
+            | QuickRow::SaveBackups
             | QuickRow::Settings
             | QuickRow::ExitGame
             | QuickRow::PlayScreen
@@ -7421,18 +8042,21 @@ impl App {
             | QuickRow::Services
             | QuickRow::Updates
             | QuickRow::Cores
+            | QuickRow::Bios
             | QuickRow::GameArt
             | QuickRow::Romm
             | QuickRow::Achievements
             | QuickRow::TrophyRoom
             | QuickRow::Retroshelf
             | QuickRow::Playtime
+            | QuickRow::CartStudio
             | QuickRow::Kiosk
             | QuickRow::Power
             | QuickRow::Restart
             | QuickRow::ShutDown
             | QuickRow::Reload
             | QuickRow::Controls
+            | QuickRow::Cheats
             | QuickRow::Bezel => return,
         }
         self.persist();
@@ -7744,17 +8368,24 @@ impl App {
         self.timers();
         self.poll_link();
         self.poll_ra_sign_in();
-        self.expire_cheevo();
-        let now = self.now();
-        let ready = self.core_faces_ready();
-        if let Some(picker) = &mut self.core_picker {
-            if picker.waiting() && (ready || picker.waited(now) >= FACES_WAIT_MS) {
-                picker.start(now);
+        self.poll_custom_core();
+        self.poll_studio_fetch();
+        if let Some(browser) = &mut self.studio_browser {
+            browser.update(dt);
+        }
+        if matches!(self.phase, Phase::About) {
+            let target = if self.about_back { 1.0 } else { 0.0 };
+            let step = dt * 2.8;
+            if (self.about_flip - target).abs() <= step {
+                self.about_flip = target;
+            } else if self.about_flip < target {
+                self.about_flip += step;
+            } else {
+                self.about_flip -= step;
             }
         }
-        if self.core_picker.is_some_and(|p| p.finished(now)) {
-            self.core_picker = None;
-        }
+        self.expire_cheevo();
+        let now = self.now();
         if !self.on_shelf() {
             self.shelf_mut().release_hold();
         }
@@ -8124,7 +8755,12 @@ impl App {
             if got {
                 self.rescan();
             }
-            let awake = !matches!(self.phase, Phase::Doze { .. }) && self.wifi_view.ip.is_some();
+            let wifi_up = self.wifi_view.ip.is_some();
+            if wifi_up && !self.romm_wifi_was_up {
+                self.romm_sync_due = true;
+            }
+            self.romm_wifi_was_up = wifi_up;
+            let awake = !matches!(self.phase, Phase::Doze { .. }) && wifi_up;
             if let Some(romm) = &self.romm {
                 romm.set_awake(awake);
             }
@@ -8174,7 +8810,12 @@ impl App {
                     note: None,
                 };
             }
-            let awake = !matches!(self.phase, Phase::Doze { .. }) && self.wifi_view.ip.is_some();
+            let wifi_up = self.wifi_view.ip.is_some();
+            if wifi_up && !self.romm_wifi_was_up {
+                self.romm_sync_due = true;
+            }
+            self.romm_wifi_was_up = wifi_up;
+            let awake = !matches!(self.phase, Phase::Doze { .. }) && wifi_up;
             rs.set_awake(awake);
             let idle = !matches!(
                 self.phase,
@@ -8230,6 +8871,7 @@ impl App {
         self.take_rescan();
         self.letters_timers();
         self.play_hold();
+        self.hide_hold();
         self.repeat_held_dir();
         let offer = self.undo_label();
         if let Some(p) = &mut self.polaroids {
@@ -8349,6 +8991,9 @@ impl App {
     }
 
     fn cart_allowed(&self, platform: Platform, stem: &str) -> bool {
+        if !self.state.show_hidden && self.hidden_keys.contains(&(platform, stem.to_string())) {
+            return false;
+        }
         if !self.kiosk.active {
             return true;
         }
@@ -8983,7 +9628,7 @@ impl App {
                 }
             }
         }
-        if self.on_shelf() && self.core_picker.is_none() && self.letters.is_none() {
+        if self.on_shelf() && self.letters.is_none() {
             if let Some(carts) = self.rescanned.take() {
                 self.restock_games(carts);
             }
@@ -8994,6 +9639,7 @@ impl App {
     fn restock_games(&mut self, carts: Vec<Cart>) {
         // A rescan returns the apps too.
         self.all_carts = carts;
+        self.refresh_hidden();
         self.apply_kiosk_filter();
     }
 
@@ -9038,9 +9684,21 @@ impl App {
             if self.updates_view.unslot.stage == Stage::Unchecked {
                 self.with_updates(Updates::check);
             }
+            self.baseos_auto = self.updates_view.baseos.is_some();
             if self.state.auto_cores && !self.cores_view.installed.is_empty() {
                 self.cores_auto = true;
                 self.with_cores(CoreDownloads::check);
+            }
+        }
+        if self.baseos_auto {
+            match self.updates_view.baseos.as_ref().map(|t| &t.stage) {
+                Some(Stage::Unchecked | Stage::Checking) => {}
+                Some(Stage::Available(version)) => {
+                    eprintln!("slot: updates: fetching BaseOS {version}");
+                    self.baseos_auto = false;
+                    self.with_updates(|u| u.download(Part::BaseOs));
+                }
+                _ => self.baseos_auto = false,
             }
         }
         let v = &self.cores_view;
@@ -9094,6 +9752,25 @@ impl App {
         self.cheevo_lines.front().cloned()
     }
 
+    pub fn show_fps(&self) -> bool {
+        self.state.show_fps
+    }
+
+    pub fn set_fps_text(&mut self, line: Option<String>) {
+        self.fps_text = line;
+    }
+
+    /// The FPS counter's line while a game is playing, if it is on.
+    pub fn fps_text(&self) -> Option<String> {
+        self.fps_text
+            .clone()
+            .filter(|_| matches!(self.phase, Phase::Playing { .. }))
+    }
+
+    pub fn set_fps_face(&mut self, face: Option<(TexId, u32, u32)>) {
+        self.fps_face = face;
+    }
+
     pub fn set_cheevo_face(&mut self, face: Option<(TexId, u32, u32)>) {
         self.cheevo_face = face;
     }
@@ -9127,6 +9804,58 @@ impl App {
             self.cheevo_lines.pop_front();
             self.cheevo_since = self.now();
         }
+    }
+
+    /// Which of the card's games `Config/hidden.txt` lists.
+    fn refresh_hidden(&mut self) {
+        let Some(root) = &self.root else {
+            return;
+        };
+        self.hidden_keys = self
+            .all_carts
+            .iter()
+            .filter(|c| {
+                slot_store::hidden_key(root, &c.rom).is_some_and(|key| self.hidden.contains(&key))
+            })
+            .map(|c| (c.platform, c.stem.clone()))
+            .collect();
+    }
+
+    /// Hides the game in the slot, or with Show Hidden Games on, brings it back.
+    fn toggle_hidden(&mut self) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        let Some(cart) = self.shelf().carts.get(self.shelf().index) else {
+            return;
+        };
+        let Some(key) = slot_store::hidden_key(&root, &cart.rom) else {
+            return;
+        };
+        self.hidden.toggle(&key);
+        if let Err(e) = self.hidden.write(&root) {
+            eprintln!("slot: hidden.txt: {e}");
+        }
+        self.refresh_hidden();
+        self.apply_kiosk_filter();
+    }
+
+    /// Takes the slot to a game picked from every visible system's shelf, not the one picked last.
+    fn random_game(&mut self) {
+        let keys: Vec<(Platform, String)> = self
+            .carts()
+            .filter(|c| !self.state.is_shelf_hidden(c.platform) && c.platform != Platform::Apps)
+            .map(|c| (c.platform, c.stem.clone()))
+            .collect();
+        let avoid = self
+            .random_last
+            .as_ref()
+            .and_then(|last| keys.iter().position(|k| k == last));
+        let Some(i) = self.random.pick(keys.len(), avoid) else {
+            return self.refuse();
+        };
+        self.go_to_game(&keys[i]);
+        self.random_last = Some(keys[i].clone());
     }
 
     fn toggle_favorite(&mut self) {
@@ -9269,6 +9998,112 @@ impl App {
         self.refused_from = Some(0.0);
     }
 
+    /// Says over the shelf why the cart just thrown out would not run.
+    pub fn launch_failed(&mut self, why: String) {
+        let Phase::Ejecting { cart, .. } = &self.phase else {
+            return;
+        };
+        let title = self
+            .shelf()
+            .carts
+            .iter()
+            .find(|c| &c.stem == cart)
+            .map_or_else(|| cart.clone(), slot_ui::label_text);
+        eprintln!("slot: launch: {title} failed: {why}");
+        self.launch_error = Some((title, why));
+    }
+
+    pub fn launch_error(&self) -> Option<&(String, String)> {
+        self.launch_error.as_ref()
+    }
+
+    /// The panel saying why a game would not start: its text, style, and where each line goes,
+    /// and the panel's box.
+    fn launch_error_panel(&self) -> Option<(Vec<PanelLine>, [f32; 4])> {
+        use crate::studio_view::Style;
+        let (title, why) = self.launch_error.as_ref()?;
+        if !matches!(self.phase, Phase::Shelf | Phase::Ejecting { .. }) {
+            return None;
+        }
+        let canvas = self.canvas();
+        let w = (canvas.w - 48.0).min(600.0);
+        let chars = ((w - 48.0) / 8.0) as usize;
+        let mut lines = vec![
+            ("COULDN'T START THIS GAME".to_string(), Style::Heading, 34.0),
+            (
+                crate::studio_browser::ellipsize(title, chars),
+                Style::Detail,
+                28.0,
+            ),
+        ];
+        for line in crate::studio_view::wrap(why, ((w - 48.0) / 11.5) as usize)
+            .into_iter()
+            .take(5)
+        {
+            lines.push((line, Style::Heading, 30.0));
+        }
+        lines.push(("Press any button".to_string(), Style::Detail, 30.0));
+        let h = 36.0 + lines.iter().map(|l| l.2).sum::<f32>();
+        let rect = [
+            canvas.centred(w).round(),
+            ((canvas.h - h) / 2.0).round(),
+            w,
+            h,
+        ];
+        Some((lines, rect))
+    }
+
+    pub fn launch_error_texts(&self) -> Vec<(String, crate::studio_view::Style)> {
+        self.launch_error_panel()
+            .map(|(lines, _)| lines.into_iter().map(|(t, s, _)| (t, s)).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn draw_launch_error(&self, out: &mut Vec<Draw>) {
+        let Some((lines, [x, y, w, h])) = self.launch_error_panel() else {
+            return;
+        };
+        let canvas = self.canvas();
+        out.push(Draw::Rect {
+            x: 0.0,
+            y: 0.0,
+            w: canvas.w,
+            h: canvas.h,
+            colour: [0.0, 0.0, 0.0, 0.55],
+        });
+        out.push(Draw::Rect {
+            x: x - 4.0,
+            y: y - 4.0,
+            w: w + 8.0,
+            h: h + 8.0,
+            colour: [1.0, 1.0, 1.0, 0.95],
+        });
+        out.push(Draw::Rect {
+            x,
+            y,
+            w,
+            h,
+            colour: [0.78, 0.08, 0.08, 1.0],
+        });
+        let mut ly = y + 18.0;
+        let last = lines.len() - 1;
+        for (i, (text, style, step)) in lines.into_iter().enumerate() {
+            if let Some(&(tex, tw, th)) = self.studio_texts.get(&(text, style)) {
+                let scale = if i == 0 { 1.3 } else { 1.0 };
+                let (tw, th) = (tw as f32 * scale, th as f32 * scale);
+                out.push(Draw::Tex {
+                    x: (x + (w - tw) / 2.0).round(),
+                    y: (ly + if i == last { 8.0 } else { 0.0 }).round(),
+                    w: tw,
+                    h: th,
+                    tex,
+                    alpha: if i == last { 0.85 } else { 1.0 },
+                });
+            }
+            ly += step;
+        }
+    }
+
     fn refuse_out(&mut self, cart: String, caught: f32) {
         let t = (1.0 - caught) * EJECT_S;
         self.phase = Phase::Ejecting { cart, t };
@@ -9388,6 +10223,20 @@ impl App {
             }
             return;
         }
+        if self.studio.is_some() {
+            self.draw_studio(out);
+            self.hud.draw(self.canvas(), self.now(), out);
+            return;
+        }
+        if self.studio_browser.is_some() && !matches!(self.phase, Phase::Keyboard { .. }) {
+            self.draw_studio_browser(out);
+            self.hud.draw(self.canvas(), self.now(), out);
+            return;
+        }
+        if self.side.is_some() {
+            self.draw_list_page_screen(out);
+            return;
+        }
         match &self.phase {
             Phase::SetClock {
                 picker, from_menu, ..
@@ -9439,60 +10288,38 @@ impl App {
             .draw(out),
             Phase::Shelf => {
                 self.draw_background(out);
-                match (self.core_picker_shown(), self.selected_stem()) {
-                    (Some(picker), Some(stem)) => {
-                        let open = ease(picker.openness(self.now()));
-                        let dim = 1.0 + (CORE_PICKER_DIM - 1.0) * open;
+                if !self.shelf_visible(self.shelf_at) {
+                    draw_empty_slot(self.canvas(), self.slot_faces, out);
+                } else {
+                    // The carts fade into the frosted wallpaper as the letters come up.
+                    let letters = self.letters_level();
+                    let shown = 1.0 - letters;
+                    if shown > 0.0 {
                         self.shelf().draw_row(
                             self.canvas(),
-                            Some(stem),
+                            None,
+                            self.shelf_shake(),
                             0.0,
-                            CORE_PICKER_RECEDE * open,
-                            dim,
+                            shown,
                             out,
                         );
-                        draw_empty_slot(self.canvas(), self.slot_faces, out);
                     }
-                    _ if !self.shelf_visible(self.shelf_at) => {
-                        draw_empty_slot(self.canvas(), self.slot_faces, out);
-                    }
-                    _ => {
-                        // The carts fade into the frosted wallpaper as the letters come up.
-                        let letters = self.letters_level();
-                        let shown = 1.0 - letters;
-                        if shown > 0.0 {
-                            self.shelf().draw_row(
-                                self.canvas(),
-                                None,
-                                self.shelf_shake(),
-                                0.0,
-                                shown,
-                                out,
-                            );
-                        }
-                        slot_ui::draw_frost(self.canvas(), self.letter_frost, letters, out);
-                        draw_empty_slot(self.canvas(), self.slot_faces, out);
-                        draw_slot_name(
-                            self.canvas(),
-                            self.shelf_platform,
-                            self.slot_name_alpha() * shown,
-                            out,
-                        );
-                        slot_ui::draw_slot_title(
-                            self.canvas(),
-                            self.shelf_title,
-                            self.title_alpha() * shown,
-                            out,
-                        );
-                        if let (Some(picker), Some(faces)) = (&self.letters, &self.letter_faces) {
-                            slot_ui::draw_letter_picker(
-                                self.canvas(),
-                                picker,
-                                faces,
-                                self.now(),
-                                out,
-                            );
-                        }
+                    slot_ui::draw_frost(self.canvas(), self.letter_frost, letters, out);
+                    draw_empty_slot(self.canvas(), self.slot_faces, out);
+                    draw_slot_name(
+                        self.canvas(),
+                        self.shelf_platform,
+                        self.slot_name_alpha() * shown,
+                        out,
+                    );
+                    slot_ui::draw_slot_title(
+                        self.canvas(),
+                        self.shelf_title,
+                        self.title_alpha() * shown,
+                        out,
+                    );
+                    if let (Some(picker), Some(faces)) = (&self.letters, &self.letter_faces) {
+                        slot_ui::draw_letter_picker(self.canvas(), picker, faces, self.now(), out);
                     }
                 }
                 draw_footer(
@@ -9518,8 +10345,13 @@ impl App {
             }
             Phase::About => {
                 slot_ui::draw_menu_ground(self.canvas(), self.menu_ground(), out);
-                draw_sticker(self.canvas(), self.sticker_face, out);
-                slot_ui::draw_about(self.canvas(), self.about_face, out);
+                draw_flipping_sticker(
+                    self.canvas(),
+                    self.sticker_face,
+                    self.about_face,
+                    self.about_flip,
+                    out,
+                );
                 self.draw_menu_footer(out);
                 return;
             }
@@ -9537,7 +10369,9 @@ impl App {
             | Phase::Playtime { .. }
             | Phase::Retroshelf { .. }
             | Phase::Cores { .. }
+            | Phase::Bios { .. }
             | Phase::Search { .. }
+            | Phase::Info { .. }
             | Phase::Kiosk { .. } => {
                 self.draw_list_page_screen(out);
                 return;
@@ -9780,14 +10614,26 @@ impl App {
         }
         self.draw_menu_footer(out);
         self.draw_close_footer(out);
-        if let Some(picker) = self.core_picker_shown() {
-            self.draw_core_picker(&picker, out);
-        }
         if let Some(menu) = self.game_menu {
             self.draw_game_menu(menu, out);
         }
         self.hud.draw(self.canvas(), self.now(), out);
         self.draw_cheevo(out);
+        self.draw_fps(out);
+    }
+
+    /// The FPS counter, small in the top left corner over the game.
+    fn draw_fps(&self, out: &mut Vec<Draw>) {
+        if let (Phase::Playing { .. }, Some((tex, w, h))) = (&self.phase, self.fps_face) {
+            out.push(Draw::Tex {
+                x: 8.0,
+                y: 8.0,
+                w: w as f32,
+                h: h as f32,
+                tex,
+                alpha: 1.0,
+            });
+        }
     }
 
     fn draw_cheevo(&self, out: &mut Vec<Draw>) {
@@ -9816,7 +10662,7 @@ impl App {
     }
 
     pub fn shelf_shake(&self) -> f32 {
-        self.shake_when(self.on_shelf() && self.core_picker.is_none(), self.now())
+        self.shake_when(self.on_shelf(), self.now())
     }
 
     fn shake_when(&self, mine: bool, now: Millis) -> f32 {
@@ -9881,8 +10727,8 @@ impl App {
                 tex,
                 alpha: 1.0,
             });
-            if let Phase::Updates { cursor } = self.phase {
-                self.draw_update_throbber(at, cursor, out);
+            if let (Phase::Updates { cursor }, None) = (&self.phase, &self.side) {
+                self.draw_update_throbber(at, *cursor, out);
             }
         }
     }
@@ -10136,37 +10982,10 @@ impl App {
         self.shutdown_faces = faces;
     }
 
-    pub fn set_core_interior_face(&mut self, interior: TexId) {
-        self.core_interior_face = Some(interior);
-    }
-
-    pub fn set_core_board_faces(&mut self, board: TexId, lid: TexId) {
-        self.core_board_face = Some(board);
-        self.core_lid_face = Some(lid);
-        self.core_faces_stem = self.selected_cart().map(|c| (c.platform, c.stem.clone()));
-    }
-
     /// The disc and cut-open shell `stem`'s face was split into, which turn and stay still as
     /// it spins up in the slot.
     pub fn set_spin_faces(&mut self, stem: String, disc: TexId, shell: TexId) {
         self.spin_faces = Some((stem, disc, shell));
-    }
-
-    pub fn set_core_part_faces(
-        &mut self,
-        sockets: Vec<TexId>,
-        chips: Vec<TexId>,
-        blank: TexId,
-        shadow: TexId,
-    ) {
-        self.core_socket_faces = sockets;
-        self.core_chip_faces = chips;
-        self.core_blank_chip_face = Some(blank);
-        self.core_chip_shadow_face = Some(shadow);
-    }
-
-    pub fn set_core_legend_faces(&mut self, faces: Vec<(TexId, u32)>) {
-        self.core_legend_faces = faces;
     }
 
     pub fn set_link_menu_faces(&mut self, faces: Vec<(TexId, u32, u32)>) {
@@ -10205,153 +11024,6 @@ impl App {
 
     pub fn link_sprites_ready(&self) -> bool {
         self.link_sprites.is_some()
-    }
-
-    fn core_picker_shown(&self) -> Option<CorePicker> {
-        self.core_picker.filter(|p| !p.waiting())
-    }
-
-    fn draw_core_picker(&self, picker: &CorePicker, out: &mut Vec<Draw>) {
-        let now = self.now();
-        let progress = picker.openness(now);
-        let lift = lift_of(progress);
-        let start = out.len();
-        let (rest, scale) = self.shelf().selected_at(self.canvas());
-        let shelf = shelf_cart_at(rest, scale);
-        let board = board_from(self.canvas(), shelf, progress);
-        let zoom = board_zoom(board);
-        let ready = self.core_faces_ready();
-
-        if ready {
-            if let Some(tex) = self.core_interior_face {
-                out.push(Draw::Tex {
-                    x: board.x,
-                    y: board.y,
-                    w: board.w,
-                    h: board.h,
-                    tex,
-                    alpha: 1.0,
-                });
-            }
-            if let Some(tex) = self.core_board_face {
-                out.push(Draw::Tex {
-                    x: board.x,
-                    y: board.y,
-                    w: board.w,
-                    h: board.h,
-                    tex,
-                    alpha: 1.0,
-                });
-            }
-            for (i, tex) in self.core_socket_faces.iter().copied().enumerate() {
-                let (x, y) = on_board(board, SOCKET_U[i], SOCKET_V);
-                out.push(Draw::Tex {
-                    x: x.round(),
-                    y: y.round(),
-                    w: SOCKET_W as f32 * zoom,
-                    h: SOCKET_H as f32 * zoom,
-                    tex,
-                    alpha: 1.0,
-                });
-            }
-
-            let chip = picker.chip(now);
-            let u = CHIP_U[0] + (CHIP_U[1] - CHIP_U[0]) * chip.across;
-            if chip.lift > 0.0 {
-                if let Some(tex) = self.core_chip_shadow_face {
-                    let (cx, cy) = on_board(board, u + 19.0, CHIP_V + 29.4);
-                    let (w, h) = (SHADOW_W as f32 * zoom, SHADOW_H as f32 * zoom);
-                    out.push(Draw::Tex {
-                        x: cx - w / 2.0,
-                        y: cy - h / 2.0,
-                        w,
-                        h,
-                        tex,
-                        alpha: 0.6 * chip.lift * lift,
-                    });
-                }
-            }
-            let face = match chip.seated {
-                Some(core) => self.core_chip_faces.get(core.index()).copied(),
-                None => self.core_blank_chip_face,
-            };
-            if let Some(tex) = face {
-                let (x, y) = on_board(board, u, CHIP_V - HOP_LIFT * chip.lift);
-                let body = Placed {
-                    x: x + chip.shake,
-                    y,
-                    w: CHIP_W as f32 * zoom,
-                    h: CHIP_H as f32 * zoom,
-                };
-                let at = grown(body, TURN_PAD as f32 * zoom);
-                out.push(Draw::Turned {
-                    x: at.x.round(),
-                    y: at.y.round(),
-                    w: at.w,
-                    h: at.h,
-                    tex,
-                    alpha: 1.0,
-                    turn: chip.tip,
-                });
-            }
-        }
-
-        if let Some(tex) = self.core_chip_shadow_face {
-            let (lid, _) = lid_from(self.canvas(), shelf, progress);
-            let k = lid.w / lid_at(self.canvas(), 1.0).0.w;
-            let (w, h) = (LID_SHADOW_W * k, LID_SHADOW_H * k);
-            out.push(Draw::Tex {
-                x: lid.x + (lid.w - w) / 2.0,
-                y: lid.y + lid.h + LID_SHADOW_DROP * k - h / 2.0,
-                w,
-                h,
-                tex,
-                alpha: LID_SHADOW_ALPHA * lift,
-            });
-        }
-
-        if ready {
-            if let Some(tex) = self.core_lid_face {
-                let (lid, turn) = lid_from(self.canvas(), shelf, progress);
-                let at = grown(lid, TURN_PAD as f32 * lid.w / CART_W as f32);
-                out.push(Draw::Turned {
-                    x: at.x,
-                    y: at.y,
-                    w: at.w,
-                    h: at.h,
-                    tex,
-                    alpha: 1.0,
-                    turn,
-                });
-            }
-        } else if let Some((_, Some(tex), _)) = self
-            .selected_stem()
-            .and_then(|stem| self.shelf().find(stem))
-        {
-            let (lid, turn) = lid_from(self.canvas(), shelf, progress);
-            out.push(Draw::Turned {
-                x: lid.x,
-                y: lid.y,
-                w: lid.w,
-                h: lid.h,
-                tex,
-                alpha: 1.0,
-                turn,
-            });
-        }
-
-        // The board comes out of the cart, which a square canvas centres.
-        shift_down(&mut out[start..], self.canvas().extra() / 2.0);
-        for (tex, w, x) in centred_hints(self.canvas(), &self.core_legend_faces, CORE_LEGEND_GAP) {
-            out.push(Draw::Tex {
-                x,
-                y: CORE_LEGEND_Y + self.canvas().extra(),
-                w: w as f32,
-                h: MOUTH_H,
-                tex,
-                alpha: lift,
-            });
-        }
     }
 
     fn draw_game_menu(&self, menu: GameMenu, out: &mut Vec<Draw>) {
@@ -10495,11 +11167,27 @@ impl App {
                 slot_store::PICO8_DIR
             );
             self.hud.toast(Toast::NoBios, self.now());
+            let title = slot_ui::label_text(&self.shelf().carts[at]);
+            self.launch_error = Some((
+                title,
+                format!(
+                    "Splore needs PICO-8 itself copied to {} on the SD card",
+                    slot_store::PICO8_DIR
+                ),
+            ));
             return self.refuse();
         }
         if let Some(missing) = self.missing_bios(platform) {
             eprintln!("slot: launch: {cart} needs BIOS/{missing}, which is not on the card");
             self.hud.toast(Toast::NoBios, self.now());
+            let title = slot_ui::label_text(&self.shelf().carts[at]);
+            self.launch_error = Some((
+                title,
+                format!(
+                    "{} games need the BIOS file BIOS/{missing} on the SD card",
+                    platform.name()
+                ),
+            ));
             self.refuse();
             return;
         }
@@ -10510,6 +11198,7 @@ impl App {
         self.play_held = None;
         self.refusal = None;
         self.refused_from = None;
+        self.launch_error = None;
         if let Some(mark) = &self.loading {
             mark.set(&cart);
             self.marked = true;
@@ -10534,6 +11223,18 @@ impl App {
         matches!(self.phase, Phase::Inserting { clean: true, .. })
     }
 
+    fn hide_hold(&mut self) {
+        let Some(at) = self.hide_held else {
+            return;
+        };
+        if !self.on_shelf() || self.kiosk.active {
+            self.hide_held = None;
+        } else if self.now().saturating_sub(at) >= HIDE_HOLD_MS {
+            self.hide_held = None;
+            self.toggle_hidden();
+        }
+    }
+
     fn play_hold(&mut self) {
         let Some(at) = self.play_held else {
             return;
@@ -10551,6 +11252,8 @@ impl App {
     fn close_game_overlays(&mut self) {
         self.in_game_menu = None;
         self.game_cast = None;
+        self.cheats_page = None;
+        self.save_backups = None;
         self.controls = None;
         self.shader_params = None;
         self.core_options = None;
@@ -10628,7 +11331,6 @@ impl App {
             self.end_link();
         }
         self.close_game_menu();
-        self.core_picker = None;
         self.letters = None;
         self.letters_hold = None;
         if matches!(self.phase, Phase::Doze { .. }) {
@@ -10766,49 +11468,93 @@ impl App {
         self.set_led(LedState::Off);
     }
 
-    fn open_core_picker(&mut self) {
+    /// The full list of every core the highlighted game's system has, downloaded or not.
+    fn open_core_list(&mut self) {
         let Some(root) = self.root.clone() else {
             return;
         };
         let Some(cart) = self.shelf().carts.get(self.shelf().index) else {
             return;
         };
-        let cores = cart.platform.spec().cores;
+        let cores = slot_store::all_cores_for_platform(&root, cart.platform);
         if cores.len() < 2 {
             return;
         }
-        // The GBA's board seats its own two cores; once another is downloaded it has a list.
-        if cart.platform != Platform::Gba || cores[2..].iter().any(|c| c.installed(&root)) {
-            let chosen = slot_store::core_for_platform(&root, &cart.stem, cart.platform);
-            self.phase = Phase::Cores {
-                cursor: cores.iter().position(|c| *c == chosen).unwrap_or(0),
-            };
-            self.shelf_mut().release_hold();
-            self.play_held = None;
-            return;
-        }
-        let seat = slot_store::core_for_platform(&root, &cart.stem, cart.platform);
-        let now = self.now();
-        let mut picker = CorePicker::open(seat, now);
-        if self.core_faces_ready() {
-            picker.start(now);
-        }
-        self.core_picker = Some(picker);
+        let chosen = slot_store::core_choice_for_platform(&root, &cart.stem, cart.platform);
+        self.phase = Phase::Cores {
+            cursor: cores.iter().position(|c| *c == chosen).unwrap_or(0),
+        };
         self.shelf_mut().release_hold();
         self.play_held = None;
     }
 
-    /// Whether `core` can be opened: it came with unslot or has been downloaded.
-    fn core_on_card(&self, core: Core) -> bool {
-        self.root
-            .as_deref()
-            .map_or(!core.download_only(), |root| core.installed(root))
+    /// The Info page of the game on the shelf.
+    fn open_info(&mut self) {
+        if self.shelf().carts.get(self.shelf().index).is_none() {
+            return;
+        }
+        self.phase = Phase::Info { page: 0 };
+        self.shelf_mut().release_hold();
+        self.play_held = None;
     }
 
-    /// The game on the shelf and the cores its system has.
-    fn shelf_cores(&self) -> Option<(&Cart, &'static [slot_store::Core])> {
+    /// The game on the shelf's Info, one page of it, and how many pages there are.
+    fn info_page(&self, page: usize) -> Option<(TextPage, usize)> {
         let cart = self.shelf().carts.get(self.shelf().index)?;
-        Some((cart, cart.platform.spec().cores))
+        let info = self
+            .root
+            .as_deref()
+            .and_then(|root| crate::info::read(root, cart.platform, &cart.stem));
+        let played = self.playtime.game_secs(cart.platform, &cart.stem);
+        Some(crate::info::page(cart, info.as_ref(), played, page))
+    }
+
+    fn info_input(&mut self, page: usize, action: Action) {
+        let Some((_, pages)) = self.info_page(page) else {
+            self.phase = Phase::Shelf;
+            return;
+        };
+        let page = page.min(pages - 1);
+        self.phase = match action {
+            Action::GbaDown(Btn::Left | Btn::Up | Btn::L1) => Phase::Info {
+                page: page.saturating_sub(1),
+            },
+            Action::GbaDown(Btn::Right | Btn::Down | Btn::R1) => Phase::Info {
+                page: (page + 1).min(pages - 1),
+            },
+            Action::GbaDown(Btn::B | Btn::A) | Action::QuickMenu => Phase::Shelf,
+            _ => return,
+        };
+    }
+
+    /// Whether `choice` can be opened: it came with unslot, was downloaded, or is a custom core.
+    fn choice_on_card(&self, choice: &slot_store::CoreChoice) -> bool {
+        match choice {
+            slot_store::CoreChoice::Builtin(c) => self
+                .root
+                .as_deref()
+                .map_or(!c.download_only(), |root| c.installed(root)),
+            slot_store::CoreChoice::Custom(c) => {
+                self.root.as_deref().is_some_and(|root| c.installed(root))
+            }
+        }
+    }
+
+    /// The game on the shelf and all built-in + installed custom cores its system has.
+    fn shelf_cores(&self) -> Option<(&Cart, Vec<slot_store::CoreChoice>)> {
+        let cart = self.shelf().carts.get(self.shelf().index)?;
+        let cores = match self.root.as_deref() {
+            Some(root) => slot_store::all_cores_for_platform(root, cart.platform),
+            None => cart
+                .platform
+                .spec()
+                .cores
+                .iter()
+                .copied()
+                .map(slot_store::CoreChoice::Builtin)
+                .collect(),
+        };
+        Some((cart, cores))
     }
 
     fn cores_input(&mut self, cursor: usize, action: Action) {
@@ -10818,6 +11564,7 @@ impl App {
         };
         let n = cores.len();
         let cursor = cursor.min(n - 1);
+        let picked = cores[cursor].clone();
         self.phase = match action {
             Action::GbaDown(Btn::Up) => Phase::Cores {
                 cursor: (cursor + n - 1) % n,
@@ -10827,23 +11574,26 @@ impl App {
             },
             // The owner's PICO-8 is theirs to copy to the card; there is nothing to download.
             Action::GbaDown(Btn::A | Btn::Y)
-                if cores[cursor].runs_outside() && !self.core_on_card(cores[cursor]) =>
+                if picked.builtin().is_some_and(Core::runs_outside)
+                    && !self.choice_on_card(&picked) =>
             {
                 self.hud.toast(Toast::NoBios, self.now());
                 self.refuse();
                 Phase::Cores { cursor }
             }
-            Action::GbaDown(Btn::A) if !self.core_on_card(cores[cursor]) => {
-                self.with_cores(|c| c.download(cores[cursor]));
+            Action::GbaDown(Btn::A) if !self.choice_on_card(&picked) => {
+                if let Some(core) = picked.builtin() {
+                    self.with_cores(|c| c.download(core));
+                }
                 Phase::Cores { cursor }
             }
-            Action::GbaDown(Btn::Y) if !self.core_on_card(cores[cursor]) => return,
+            Action::GbaDown(Btn::Y) if !self.choice_on_card(&picked) => return,
             Action::GbaDown(Btn::A) => {
-                self.write_core(cores[cursor], false);
+                self.write_core_id(picked.id(), false);
                 Phase::Shelf
             }
             Action::GbaDown(Btn::Y) => {
-                self.write_core(cores[cursor], true);
+                self.write_core_id(picked.id(), true);
                 Phase::Shelf
             }
             Action::GbaDown(Btn::B | Btn::Start) | Action::QuickMenu => Phase::Shelf,
@@ -10851,34 +11601,109 @@ impl App {
         };
     }
 
+    /// Looks up the BIOS files again and opens their page.
+    fn open_bios(&mut self, cursor: usize) {
+        if let Some(root) = self.root.clone() {
+            self.bios_report = crate::bios::report(&root, &self.art_platforms());
+        }
+        self.phase = Phase::Bios { cursor };
+    }
+
+    fn bios_input(&mut self, cursor: usize, action: Action) {
+        let n = self.bios_report.len().max(1);
+        let cursor = cursor.min(n - 1);
+        self.phase = match action {
+            Action::GbaDown(Btn::Up) => Phase::Bios {
+                cursor: (cursor + n - 1) % n,
+            },
+            Action::GbaDown(Btn::Down) => Phase::Bios {
+                cursor: (cursor + 1) % n,
+            },
+            Action::GbaDown(Btn::B) | Action::QuickMenu => Phase::QuickMenu {
+                row: QuickRow::Bios,
+            },
+            _ => return,
+        };
+    }
+
+    fn bios_page(&self, cursor: usize) -> ListPage {
+        use crate::bios::State;
+        let rows: Vec<ListRow> = self
+            .bios_report
+            .iter()
+            .map(|e| ListRow {
+                label: match e.others {
+                    0 => format!("{}: {}", e.platform.short_name(), e.name),
+                    n => format!("{}: {} +{n}", e.platform.short_name(), e.name),
+                },
+                detail: match (e.state, e.required) {
+                    (State::Present, _) => "Present",
+                    (State::Wrong, _) => "Wrong file",
+                    (State::Missing, true) => "Missing",
+                    (State::Missing, false) => "Optional",
+                }
+                .into(),
+                bars: None,
+                icon: None,
+            })
+            .collect();
+        let short = self
+            .bios_report
+            .iter()
+            .filter(|e| e.required && e.state != State::Present)
+            .count();
+        let status = match () {
+            _ if rows.is_empty() => "No system on the card uses BIOS files".to_string(),
+            _ if short == 0 => "Every BIOS file the games need is there".to_string(),
+            _ => format!(
+                "{short} required BIOS file{} short",
+                if short == 1 { "" } else { "s" }
+            ),
+        };
+        ListPage {
+            title: "BIOS".into(),
+            status,
+            cursor: cursor.min(rows.len().saturating_sub(1)),
+            rows,
+            legends: vec![back_legend()],
+        }
+    }
+
     fn cores_page(&self, cursor: usize) -> Option<ListPage> {
         let (cart, cores) = self.shelf_cores()?;
-        let (chosen, system) = self.root.as_deref().map_or((cores[0], cores[0]), |root| {
-            (
-                slot_store::core_for_platform(root, &cart.stem, cart.platform),
-                slot_store::core_for_system(root, cart.platform),
-            )
-        });
+        let (chosen, system) = self.root.as_deref().map_or_else(
+            || (cores[0].clone(), cores[0].clone()),
+            |root| {
+                (
+                    slot_store::core_choice_for_platform(root, &cart.stem, cart.platform),
+                    slot_store::core_choice_for_system(root, cart.platform),
+                )
+            },
+        );
         let cursor = cursor.min(cores.len() - 1);
         let rows = cores
             .iter()
             .map(|c| ListRow {
-                label: c.text().into(),
+                label: c.name().into(),
                 detail: match () {
                     _ if *c == chosen => "In use".into(),
                     _ if *c == system => "Default".into(),
-                    _ if c.runs_outside() && !self.core_on_card(*c) => "Not on card".into(),
-                    _ if !self.core_on_card(*c) => {
-                        core_state(&self.cores_view, *c).unwrap_or_else(|| "Download".into())
+                    _ if c.builtin().is_some_and(Core::runs_outside) && !self.choice_on_card(c) => {
+                        "Not on card".into()
                     }
+                    _ if !self.choice_on_card(c) => c
+                        .builtin()
+                        .and_then(|b| core_state(&self.cores_view, b))
+                        .unwrap_or_else(|| "Download".into()),
+                    _ if c.custom().is_some() => "Custom".into(),
                     _ => String::new(),
                 },
                 bars: None,
                 icon: None,
             })
             .collect();
-        let core = cores[cursor];
-        if core.runs_outside() && !self.core_on_card(core) {
+        let core = &cores[cursor];
+        if core.builtin().is_some_and(Core::runs_outside) && !self.choice_on_card(core) {
             return Some(ListPage {
                 title: "Core".into(),
                 status: slot_ui::label_text(cart),
@@ -10887,8 +11712,8 @@ impl App {
                 legends: with_action(None),
             });
         }
-        if !self.core_on_card(core) {
-            let pending = self.cores_view.pending(core);
+        if !self.choice_on_card(core) {
+            let pending = core.builtin().is_some_and(|b| self.cores_view.pending(b));
             return Some(ListPage {
                 title: "Core".into(),
                 status: slot_ui::label_text(cart),
@@ -10897,8 +11722,8 @@ impl App {
                 legends: with_action((!pending).then_some("Download")),
             });
         }
-        let mut legends = with_action((core != chosen).then_some("This Game"));
-        if core != system {
+        let mut legends = with_action((*core != chosen).then_some("This Game"));
+        if *core != system {
             let all = format!("All {}", cart.platform.short_name());
             legends.push(Legend::new(ButtonLegend::Y, &all));
         }
@@ -10915,7 +11740,12 @@ impl App {
     fn open_search(&mut self, again: bool) {
         let query = self.search.as_ref().map_or("", |s| s.query.as_str());
         self.phase = Phase::Keyboard {
-            keys: Keyboard::new(KeyLayout::General, "Search", None, query),
+            keys: Keyboard::new(
+                KeyLayout::General,
+                "Search",
+                Some("Done with nothing typed picks a game"),
+                query,
+            ),
             typing: Typing::Search { again },
             cursor: 0,
         };
@@ -10991,6 +11821,7 @@ impl App {
                 return;
             }
             Action::GbaDown(Btn::Y) => return self.open_search(true),
+            Action::GbaDown(Btn::X) => return self.random_game(),
             Action::GbaDown(Btn::B) | Action::QuickMenu => {
                 self.phase = Phase::Shelf;
                 return;
@@ -11058,7 +11889,11 @@ impl App {
             }
             n => format!("{n} games match \u{201c}{}\u{201d}", search.query),
         };
-        let mut legends = vec![back_legend(), Legend::new(ButtonLegend::Y, "New Search")];
+        let mut legends = vec![
+            back_legend(),
+            Legend::new(ButtonLegend::Y, "New Search"),
+            Legend::new(ButtonLegend::X, "Random Game"),
+        ];
         if !rows.is_empty() {
             legends.push(Legend::new(ButtonLegend::A, "Go to Game"));
         }
@@ -11068,35 +11903,6 @@ impl App {
             cursor: cursor.min(rows.len().saturating_sub(1)),
             rows,
             legends,
-        }
-    }
-
-    fn core_faces_ready(&self) -> bool {
-        self.core_faces_stem
-            .as_ref()
-            .is_some_and(|(platform, stem)| {
-                self.selected_cart()
-                    .is_some_and(|c| c.platform == *platform && c.stem == *stem)
-            })
-    }
-
-    fn core_picker_input(&mut self, action: Action) {
-        let press = match action {
-            Action::GbaDown(Btn::Left) | Action::ShelfLeft => Press::Left,
-            Action::GbaDown(Btn::Right) | Action::ShelfRight => Press::Right,
-            Action::GbaDown(Btn::A) => Press::Keep,
-            Action::GbaDown(Btn::Y) => Press::KeepAll,
-            Action::GbaDown(Btn::B) => Press::Back,
-            _ => return,
-        };
-        let now = self.now();
-        let Some(picker) = &mut self.core_picker else {
-            return;
-        };
-        match picker.press(press, now) {
-            Outcome::Write(core) => self.write_core(core, false),
-            Outcome::WriteAll(core) => self.write_core(core, true),
-            Outcome::Nothing | Outcome::Refused => {}
         }
     }
 
@@ -11421,9 +12227,7 @@ impl App {
         }
     }
 
-    /// Sets the core for the game on the shelf, or for every game on its system when `all`,
-    /// which leaves this one following the system.
-    fn write_core(&self, core: Core, all: bool) {
+    fn write_core_id(&self, core_id: &str, all: bool) {
         let (Some(root), Some(cart)) = (
             self.root.clone(),
             self.shelf().carts.get(self.shelf().index),
@@ -11431,13 +12235,75 @@ impl App {
             return;
         };
         if all {
-            if let Err(e) = slot_store::write_system_core(&root, cart.platform, core) {
+            if let Err(e) = slot_store::write_system_core_id(&root, cart.platform, core_id) {
                 eprintln!("slot: core: could not write system_core.txt: {e}");
                 return;
             }
         }
-        if let Err(e) = slot_store::write_game_core(&root, &cart.stem, cart.platform, core) {
+        if let Err(e) = slot_store::write_game_core_id(&root, &cart.stem, cart.platform, core_id) {
             eprintln!("slot: core: could not write selected_core.txt: {e}");
+        }
+    }
+
+    fn start_github_core_install(&mut self, input: String) {
+        let Some(root) = self.root.clone() else {
+            self.custom_core_note = Some("No SD card mounted".into());
+            return;
+        };
+        let fallback_platform = self
+            .selected_cart()
+            .map(|c| c.platform)
+            .filter(|p| !matches!(p, Platform::Apps | Platform::Ports))
+            .unwrap_or(Platform::Gba);
+        self.custom_core_note = None;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _ = std::thread::Builder::new()
+            .name("slot-custom-core".into())
+            .spawn(move || {
+                let res = crate::custom_cores::inspect_github(&input).and_then(|insp| {
+                    let plats = if insp.core.inferred_platforms.is_empty() {
+                        vec![fallback_platform]
+                    } else {
+                        insp.core.inferred_platforms.clone()
+                    };
+                    crate::custom_cores::install_custom_core(
+                        &root,
+                        &insp.core,
+                        plats,
+                        Some(insp.repo),
+                        Some(insp.tag),
+                    )
+                });
+                let _ = tx.send(res);
+            });
+        self.custom_core_rx = Some(rx);
+    }
+
+    fn poll_custom_core(&mut self) {
+        let Some(rx) = &self.custom_core_rx else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(Ok(installed)) => {
+                self.custom_core_rx = None;
+                let plats: String = installed
+                    .platforms
+                    .iter()
+                    .map(|p| p.dir_name())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                self.custom_core_note = Some(format!("Installed {} ({plats})", installed.name));
+                self.buzz(35, 0);
+            }
+            Ok(Err(e)) => {
+                self.custom_core_rx = None;
+                self.custom_core_note = Some(e);
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.custom_core_rx = None;
+                self.custom_core_note = Some("Core install stopped".into());
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
         }
     }
 
@@ -11481,12 +12347,7 @@ impl App {
         let Some(scraper) = &self.scraper else {
             return;
         };
-        let missing: Vec<Cart> = self
-            .art_carts(None)
-            .into_iter()
-            .filter(|(_, has)| !has)
-            .map(|(c, _)| c)
-            .collect();
+        let missing = self.art_wanted(None);
         self.art_asleep = true;
         if !missing.is_empty() {
             scraper.fetch(missing);
@@ -11739,6 +12600,7 @@ impl App {
             return;
         }
         self.hud.toast(Toast::StateSaved, self.now());
+        self.romm_sync_due = true;
         self.pending = Some((PendingUndo::Save { stamp, evicted }, self.now()));
     }
 
@@ -12017,6 +12879,10 @@ fn next_minutes(value: u8, choices: &[u8], right: bool) -> u8 {
     choices[(at + if right { 1 } else { choices.len() - 1 }) % choices.len()]
 }
 
+/// A line of the panel saying why a game would not start: its text, style, and the space it
+/// takes down the panel.
+type PanelLine = (String, crate::studio_view::Style, f32);
+
 /// What the screen says when a netplay session is refused or given up.
 fn refusal_toast(fail: Reject) -> Toast {
     match fail {
@@ -12025,6 +12891,878 @@ fn refusal_toast(fail: Reject) -> Toast {
         Reject::Rom => Toast::GameMismatch,
         Reject::State => Toast::GameRefused,
         Reject::Drift => Toast::LinkDrifted,
+    }
+}
+
+impl App {
+    pub fn studio_open(&self) -> bool {
+        self.studio.is_some()
+    }
+
+    pub fn studio(&self) -> Option<&crate::studio::Studio> {
+        self.studio.as_ref()
+    }
+
+    pub fn studio_session(&self) -> u64 {
+        self.studio_session
+    }
+
+    fn can_open_studio(&self) -> bool {
+        if self.kiosk.active {
+            return false;
+        }
+        self.selected_cart()
+            .is_some_and(|c| !matches!(c.platform, Platform::Apps | Platform::Ports))
+    }
+
+    fn can_open_studio_browser(&self) -> bool {
+        if self.kiosk.active {
+            return false;
+        }
+        self.carts()
+            .any(|c| !matches!(c.platform, Platform::Apps | Platform::Ports))
+    }
+
+    pub fn studio_browser(&self) -> Option<&crate::studio_browser::StudioBrowser> {
+        self.studio_browser.as_ref()
+    }
+
+    pub fn open_studio_browser(&mut self) {
+        if !self.can_open_studio_browser() {
+            return;
+        }
+        let initial = self
+            .selected_cart()
+            .map(|c| c.platform)
+            .filter(|p| !matches!(p, Platform::Apps | Platform::Ports));
+        let carts: Vec<Cart> = self.carts().cloned().collect();
+        self.phase = Phase::Shelf;
+        let mut browser = crate::studio_browser::StudioBrowser::new(carts, initial);
+        let m = crate::studio_browser::BrowserMetrics::for_canvas(self.canvas().w, self.canvas().h);
+        browser.keep_visible(m);
+        self.studio_browser = Some(browser);
+    }
+
+    fn studio_browser_input(&mut self, action: Action) {
+        let m = crate::studio_browser::BrowserMetrics::for_canvas(self.canvas().w, self.canvas().h);
+        let effect = match action {
+            Action::QuickMenu | Action::Eject => Some(crate::studio_browser::BrowserEffect::Close),
+            Action::GbaDown(btn) => self.studio_browser.as_mut().and_then(|b| b.press(btn, m)),
+            _ => None,
+        };
+        match effect {
+            Some(crate::studio_browser::BrowserEffect::Close) => {
+                self.studio_browser = None;
+                self.phase = Phase::QuickMenu {
+                    row: QuickRow::CartStudio,
+                };
+            }
+            Some(crate::studio_browser::BrowserEffect::Edit(cart)) => {
+                self.open_studio_for(cart);
+            }
+            None => {}
+        }
+    }
+
+    pub fn open_studio(&mut self) {
+        let Some(cart) = self.selected_cart().cloned() else {
+            return;
+        };
+        self.open_studio_for(cart);
+    }
+
+    pub fn open_studio_for(&mut self, cart: Cart) {
+        if matches!(cart.platform, Platform::Apps | Platform::Ports) || self.kiosk.active {
+            return;
+        }
+        let has_render = slot_ui::raw_render_of(&cart).is_some();
+        let tag = cart.label.as_deref().and_then(slot_ui::label_tag);
+        let wifi = self.wifi_view.ip.is_some();
+        let mut s = crate::studio::Studio::new(cart.clone(), wifi, has_render, tag);
+        self.studio_art = crate::scrape::StudioArt::default();
+        self.studio_fetch_rx = None;
+        self.studio_session = self.studio_session.wrapping_add(1);
+        self.studio_gen = self.studio_gen.wrapping_add(1);
+        self.studio_face = None;
+        self.studio_under = None;
+        self.studio_chips = None;
+        if wifi {
+            if let Some(root) = self.root.clone() {
+                s.fetching = true;
+                let (tx, rx) = std::sync::mpsc::channel();
+                let _ = std::thread::Builder::new()
+                    .name("slot-studio-art".into())
+                    .spawn(move || {
+                        let _ = tx.send(crate::scrape::studio_fetch(&root, &cart));
+                    });
+                self.studio_fetch_rx = Some(rx);
+            }
+        }
+        self.studio = Some(s);
+    }
+
+    fn poll_studio_fetch(&mut self) {
+        let Some(rx) = &self.studio_fetch_rx else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(Ok(art)) => {
+                self.studio_fetch_rx = None;
+                let has_render = art.render.is_some();
+                let has_real = art.real.is_some();
+                let has_logo = art.logo.is_some();
+                let has_box = art.box_label.is_some();
+                let problems = art.problems.clone();
+                for p in &problems {
+                    eprintln!("slot: studio: {p}");
+                }
+                self.studio_art = art;
+                let mut alarm = false;
+                if let Some(s) = &mut self.studio {
+                    s.art_arrived(has_render, has_real, has_logo, has_box, problems);
+                    self.studio_gen = self.studio_gen.wrapping_add(1);
+                    alarm = s.art_alert().is_some_and(|(error, _, _)| error);
+                }
+                if alarm {
+                    self.cue(Sfx::Error);
+                    self.buzz(BUZZ_REFUSE_MS, 0);
+                }
+            }
+            Ok(Err(why)) => {
+                self.studio_fetch_rx = None;
+                eprintln!("slot: studio: art fetch failed: {why}");
+                if let Some(s) = &mut self.studio {
+                    s.art_error(why);
+                    self.studio_gen = self.studio_gen.wrapping_add(1);
+                }
+                self.cue(Sfx::Error);
+                self.buzz(BUZZ_REFUSE_MS, 0);
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.studio_fetch_rx = None;
+                if let Some(s) = &mut self.studio {
+                    s.art_error("The art download stopped unexpectedly".to_string());
+                    self.studio_gen = self.studio_gen.wrapping_add(1);
+                }
+                self.cue(Sfx::Error);
+                self.buzz(BUZZ_REFUSE_MS, 0);
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+        }
+    }
+
+    fn studio_input(&mut self, action: Action) {
+        let effect = match action {
+            Action::QuickMenu | Action::Eject => Some(crate::studio::Effect::Close),
+            Action::GbaDown(btn) => {
+                let before = self.studio.as_ref().map(|s| (s.shell, s.ground, s.wearing));
+                let eff = self.studio.as_mut().and_then(|s| s.press(btn));
+                let after = self.studio.as_ref().map(|s| (s.shell, s.ground, s.wearing));
+                if before != after {
+                    self.studio_gen = self.studio_gen.wrapping_add(1);
+                }
+                eff
+            }
+            _ => None,
+        };
+        match effect {
+            Some(crate::studio::Effect::Close) => self.close_studio(),
+            Some(crate::studio::Effect::Fetch) if self.studio_fetch_rx.is_none() => {
+                if let (Some(root), Some(s)) = (self.root.clone(), &self.studio) {
+                    let cart = s.cart.clone();
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    let _ = std::thread::Builder::new()
+                        .name("slot-studio-art".into())
+                        .spawn(move || {
+                            let _ = tx.send(crate::scrape::studio_fetch(&root, &cart));
+                        });
+                    self.studio_fetch_rx = Some(rx);
+                }
+            }
+            Some(crate::studio::Effect::Fetch) | None => {}
+        }
+    }
+
+    fn close_studio(&mut self) {
+        let Some(studio) = self.studio.take() else {
+            return;
+        };
+        self.studio_fetch_rx = None;
+        let art = std::mem::take(&mut self.studio_art);
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        let platform = studio.cart.platform;
+        let stem = studio.cart.stem.clone();
+        let label_dir = root.join("Labels").join(platform.dir_name());
+        let label_path = label_dir.join(format!("{stem}.png"));
+        let mut changed_art = false;
+
+        // 1. Persist newly fetched ScreenScraper cutout render if we got one.
+        if let Some(render) = art.render.as_deref() {
+            let renders_dir = label_dir.join(slot_ui::RENDERS);
+            let render_path = renders_dir.join(format!("{stem}.png"));
+            if !render_path.exists()
+                && std::fs::create_dir_all(&renders_dir).is_ok()
+                && slot_store::atomic_write(&render_path, render).is_ok()
+            {
+                // Ensure a label file also exists so `render_of()` can locate `Renders/<stem>.png`.
+                if !label_path.exists() {
+                    if let Some(png) = art
+                        .real
+                        .as_deref()
+                        .or(art.logo_label.as_deref())
+                        .or(art.box_label.as_deref())
+                    {
+                        let _ = slot_store::atomic_write(&label_path, png);
+                    } else if let Some(png) =
+                        slot_ui::text_label_png(&studio.shaped(), studio.current_ground())
+                    {
+                        let _ = slot_store::atomic_write(&label_path, &png);
+                    }
+                }
+                changed_art = true;
+            }
+        }
+
+        // 2. Persist shell override (None restores ScreenScraper render / automatic shell).
+        let shell_changed = studio.shell != studio.cart.shell;
+        if shell_changed {
+            if let Err(e) =
+                slot_store::cart_shell::write_choice(&root, &stem, studio.shell.as_ref())
+            {
+                eprintln!("slot: studio: could not save cart shell: {e}");
+            }
+        }
+
+        // 3. Persist label image if changed or recolored.
+        let mut new_label: Option<PathBuf> = None;
+        if studio.label_changed || studio.recolored() {
+            let (lw, lh) = slot_ui::label_size(&studio.shaped());
+            let png = match studio.wearing {
+                crate::studio::LabelKind::Real => art.real,
+                crate::studio::LabelKind::Logo => art
+                    .logo
+                    .as_deref()
+                    .and_then(|l| {
+                        slot_ui::scraped_label_with_ground(
+                            l,
+                            studio.current_ground(),
+                            lw * 2,
+                            lh * 2,
+                        )
+                    })
+                    .or(art.logo_label),
+                crate::studio::LabelKind::BoxArt => art.box_label,
+                crate::studio::LabelKind::Text => {
+                    slot_ui::text_label_png(&studio.shaped(), studio.current_ground())
+                }
+                crate::studio::LabelKind::Existing => {
+                    if let Some(logo) = art.logo.as_deref().filter(|_| studio.recolored()) {
+                        slot_ui::scraped_label_with_ground(
+                            logo,
+                            studio.current_ground(),
+                            lw * 2,
+                            lh * 2,
+                        )
+                    } else if studio.recolored() {
+                        slot_ui::text_label_png(&studio.shaped(), studio.current_ground())
+                    } else {
+                        None
+                    }
+                }
+            };
+            if let Some(bytes) = png {
+                if std::fs::create_dir_all(&label_dir).is_ok()
+                    && slot_store::atomic_write(&label_path, &bytes).is_ok()
+                {
+                    new_label = Some(label_path.clone());
+                    changed_art = true;
+                }
+            }
+        } else if changed_art && label_path.is_file() {
+            new_label = Some(label_path.clone());
+        }
+
+        // 4. Invalidate cached RGBA & refresh every shelf copy of this cart immediately.
+        if shell_changed || changed_art {
+            let _ = std::fs::remove_file(crate::label_cache::cache_path(&root, &studio.cart));
+            let render_cache = root
+                .join(crate::label_cache::DIR)
+                .join(platform.dir_name())
+                .join(slot_ui::RENDERS)
+                .join(format!("{stem}.rgba"));
+            let _ = std::fs::remove_file(render_cache);
+            for (at, (_, shelf)) in self.shelves.iter_mut().enumerate() {
+                for i in 0..shelf.carts.len() {
+                    let c = &shelf.carts[i];
+                    if c.platform != platform || c.stem != stem {
+                        continue;
+                    }
+                    if shell_changed {
+                        shelf.set_shell(i, studio.shell);
+                    }
+                    if let Some(path) = &new_label {
+                        shelf.relabel(i, path.clone());
+                    }
+                    if shelf.face(i).is_some() {
+                        self.relabelled.push((at, i));
+                    }
+                }
+            }
+            if let Some(browser) = &mut self.studio_browser {
+                let mut updated = studio.cart.clone();
+                if shell_changed {
+                    updated.shell = studio.shell;
+                }
+                if let Some(path) = new_label {
+                    updated.label = Some(path);
+                }
+                browser.update_cart(&updated);
+            }
+            let key = (platform, stem);
+            self.browser_faces.remove(&key);
+            self.browser_invalidated.push(key);
+        }
+    }
+
+    pub fn studio_preview_job(&self) -> Option<crate::studio_faces::PreviewJob> {
+        let s = self.studio.as_ref()?;
+        Some(crate::studio_faces::PreviewJob {
+            gen: self.studio_gen,
+            cart: s.shaped(),
+            using_render: s.using_render(),
+            wearing: s.wearing,
+            ground: s.current_ground(),
+            art: self.studio_art.clone(),
+            existing_render: slot_ui::raw_render_of(&s.cart),
+        })
+    }
+
+    pub fn studio_view(&self) -> Option<crate::studio_view::View> {
+        let s = self.studio.as_ref()?;
+        Some(crate::studio_view::view(self.canvas().w, s))
+    }
+
+    pub fn set_studio_face(
+        &mut self,
+        face: (TexId, u32, u32),
+        under: Option<[(TexId, u32, u32); 2]>,
+    ) {
+        self.studio_face = Some(face);
+        self.studio_under = under;
+    }
+
+    pub fn set_studio_chips(&mut self, tex: TexId, w: u32, h: u32, cell: u32) {
+        self.studio_chips = Some((tex, w, h, cell));
+    }
+
+    pub fn has_studio_text(&self, text: &str, style: crate::studio_view::Style) -> bool {
+        self.studio_texts.contains_key(&(text.to_string(), style))
+    }
+
+    pub fn set_studio_text(
+        &mut self,
+        text: String,
+        style: crate::studio_view::Style,
+        face: (TexId, u32, u32),
+    ) {
+        self.studio_texts.insert((text, style), face);
+    }
+
+    pub fn has_studio_legend(&self, legend: crate::studio::Legend) -> bool {
+        self.studio_legends.contains_key(&legend)
+    }
+
+    pub fn set_studio_legend(&mut self, legend: crate::studio::Legend, face: (TexId, u32, u32)) {
+        self.studio_legends.insert(legend, face);
+    }
+
+    pub fn browser_view(&self) -> Option<crate::studio_browser::BrowserView> {
+        let b = self.studio_browser.as_ref()?;
+        let c = self.canvas();
+        Some(crate::studio_browser::browser_view(c.w, c.h, b))
+    }
+
+    pub fn browser_wanted_carts(&self) -> Vec<Cart> {
+        let Some(b) = self.studio_browser.as_ref() else {
+            return Vec::new();
+        };
+        let c = self.canvas();
+        let m = crate::studio_browser::BrowserMetrics::for_canvas(c.w, c.h);
+        b.wanted_carts(m)
+    }
+
+    pub fn browser_faces_map(&self) -> &HashMap<(Platform, String), (TexId, u32, u32, u64)> {
+        &self.browser_faces
+    }
+
+    pub fn take_browser_invalidated(&mut self) -> Vec<(Platform, String)> {
+        std::mem::take(&mut self.browser_invalidated)
+    }
+
+    pub fn touch_browser_tick(&mut self) -> u64 {
+        self.browser_tick = self.browser_tick.wrapping_add(1);
+        self.browser_tick
+    }
+
+    pub fn evict_oldest_browser_face(
+        &mut self,
+        keep: &std::collections::HashSet<(Platform, String)>,
+        max: usize,
+    ) -> Option<TexId> {
+        if self.browser_faces.len() < max {
+            return None;
+        }
+        let victim = self
+            .browser_faces
+            .iter()
+            .filter(|(k, _)| !keep.contains(*k))
+            .min_by_key(|(_, (_, _, _, t))| *t)
+            .map(|(k, _)| k.clone())?;
+        self.browser_faces.remove(&victim).map(|(tex, _, _, _)| tex)
+    }
+
+    pub fn set_browser_face(&mut self, key: (Platform, String), tex: TexId, w: u32, h: u32) {
+        let tick = self.touch_browser_tick();
+        self.browser_faces.insert(key, (tex, w, h, tick));
+    }
+
+    pub fn has_browser_text(&mut self, text: &str, style: crate::studio_view::Style) -> bool {
+        let tick = self.touch_browser_tick();
+        if let Some(entry) = self.browser_texts.get_mut(&(text.to_string(), style)) {
+            entry.3 = tick;
+            return true;
+        }
+        false
+    }
+
+    pub fn evict_oldest_browser_text(&mut self, max: usize) -> Option<TexId> {
+        if self.browser_texts.len() < max {
+            return None;
+        }
+        let victim = self
+            .browser_texts
+            .iter()
+            .min_by_key(|(_, (_, _, _, t))| *t)
+            .map(|(k, _)| k.clone())?;
+        self.browser_texts.remove(&victim).map(|(tex, _, _, _)| tex)
+    }
+
+    pub fn set_browser_text(
+        &mut self,
+        text: String,
+        style: crate::studio_view::Style,
+        tex: TexId,
+        w: u32,
+        h: u32,
+    ) {
+        let tick = self.touch_browser_tick();
+        self.browser_texts.insert((text, style), (tex, w, h, tick));
+    }
+
+    pub fn has_browser_legend(&self, legend: crate::studio_browser::BrowserLegend) -> bool {
+        self.browser_legends.contains_key(&legend)
+    }
+
+    pub fn set_browser_legend(
+        &mut self,
+        legend: crate::studio_browser::BrowserLegend,
+        face: (TexId, u32, u32),
+    ) {
+        self.browser_legends.insert(legend, face);
+    }
+
+    fn draw_cutting_mat(&self, out: &mut Vec<Draw>) {
+        let canvas = self.canvas();
+        out.push(Draw::Rect {
+            x: 0.0,
+            y: 0.0,
+            w: canvas.w,
+            h: canvas.h,
+            colour: [0.122, 0.267, 0.216, 1.0],
+        });
+        let step = 24.0;
+        let mut x = step;
+        let mut idx = 1u32;
+        while x < canvas.w {
+            let major = idx.is_multiple_of(5);
+            out.push(Draw::Rect {
+                x,
+                y: 0.0,
+                w: 1.0,
+                h: canvas.h,
+                colour: [0.76, 0.91, 0.85, if major { 0.14 } else { 0.055 }],
+            });
+            x += step;
+            idx += 1;
+        }
+        let mut y = step;
+        let mut idy = 1u32;
+        while y < canvas.h {
+            let major = idy.is_multiple_of(5);
+            out.push(Draw::Rect {
+                x: 0.0,
+                y,
+                w: canvas.w,
+                h: 1.0,
+                colour: [0.76, 0.91, 0.85, if major { 0.14 } else { 0.055 }],
+            });
+            y += step;
+            idy += 1;
+        }
+    }
+
+    fn draw_studio_browser(&self, out: &mut Vec<Draw>) {
+        use crate::studio_browser::{browser_view, BrowserItem, BrowserMetrics};
+        use crate::studio_view::Align;
+        let Some(browser) = &self.studio_browser else {
+            return;
+        };
+        let canvas = self.canvas();
+        self.draw_cutting_mat(out);
+
+        let v = browser_view(canvas.w, canvas.h, browser);
+        for item in &v.items {
+            match item {
+                BrowserItem::Rect { x, y, w, h, color } => {
+                    out.push(Draw::Rect {
+                        x: *x,
+                        y: *y,
+                        w: *w,
+                        h: *h,
+                        colour: *color,
+                    });
+                }
+                BrowserItem::Cart {
+                    key,
+                    x,
+                    y,
+                    w,
+                    h,
+                    alpha,
+                    turn,
+                } => {
+                    if let Some(&(tex, fw, fh, _)) = self.browser_faces.get(key) {
+                        let scale = (*w / fw.max(1) as f32).min(*h / fh.max(1) as f32);
+                        let dw = (fw as f32 * scale).round();
+                        let dh = (fh as f32 * scale).round();
+                        let dx = (*x + (*w - dw) / 2.0).round();
+                        let dy = (*y + (*h - dh) / 2.0).round();
+                        if turn.abs() > 0.001 {
+                            out.push(Draw::Turned {
+                                x: dx,
+                                y: dy,
+                                w: dw,
+                                h: dh,
+                                tex,
+                                alpha: *alpha,
+                                turn: *turn,
+                            });
+                        } else {
+                            out.push(Draw::Tex {
+                                x: dx,
+                                y: dy,
+                                w: dw,
+                                h: dh,
+                                tex,
+                                alpha: *alpha,
+                            });
+                        }
+                    } else {
+                        out.push(Draw::Rect {
+                            x: *x + *w * 0.12,
+                            y: *y + *h * 0.12,
+                            w: *w * 0.76,
+                            h: *h * 0.76,
+                            colour: [1.0, 1.0, 1.0, 0.07 * *alpha],
+                        });
+                    }
+                }
+                BrowserItem::Text {
+                    text,
+                    style,
+                    align,
+                    x,
+                    y,
+                    alpha,
+                } => {
+                    if let Some(&(tex, tw, th, _)) = self.browser_texts.get(&(text.clone(), *style))
+                    {
+                        let w = tw as f32;
+                        let h = th as f32;
+                        let dx = match align {
+                            Align::Left => *x,
+                            Align::Center => *x - w / 2.0,
+                            Align::Right => *x - w,
+                        };
+                        out.push(Draw::Tex {
+                            x: dx.round(),
+                            y: y.round(),
+                            w,
+                            h,
+                            tex,
+                            alpha: *alpha,
+                        });
+                    }
+                }
+            }
+        }
+
+        // Bottom legend strip inside the footer bar.
+        let m = BrowserMetrics::for_canvas(canvas.w, canvas.h);
+        let legends = browser.legends();
+        let faces: Vec<(TexId, u32, u32)> = legends
+            .iter()
+            .filter_map(|l| self.browser_legends.get(l).copied())
+            .collect();
+        if !faces.is_empty() {
+            let gap = 18.0;
+            let total_w: f32 = faces.iter().map(|(_, w, _)| *w as f32).sum::<f32>()
+                + gap * faces.len().saturating_sub(1) as f32;
+            let mut lx = ((canvas.w - total_w) / 2.0).round();
+            let max_h = faces.iter().map(|(_, _, h)| *h).max().unwrap_or(24) as f32;
+            let ly = (canvas.h - m.footer_h + (m.footer_h - max_h) / 2.0).round();
+            for (tex, w, h) in faces {
+                out.push(Draw::Tex {
+                    x: lx,
+                    y: ly,
+                    w: w as f32,
+                    h: h as f32,
+                    tex,
+                    alpha: 0.92,
+                });
+                lx += w as f32 + gap;
+            }
+        }
+    }
+
+    fn draw_studio(&self, out: &mut Vec<Draw>) {
+        use crate::studio_view::{layout, view, Align, Item, CART_TILT, CHIP_SIZE};
+        let Some(studio) = &self.studio else {
+            return;
+        };
+        let canvas = self.canvas();
+        self.draw_cutting_mat(out);
+
+        // Flat header & footer bars matching the Cart Studio Browser.
+        let header_h = if canvas.h >= 600.0 { 56.0 } else { 0.0 };
+        let footer_h = 52.0;
+        let bar = [0.05, 0.13, 0.10, 0.55];
+        let rule = [0.76, 0.91, 0.85, 0.18];
+        if header_h > 0.0 {
+            out.push(Draw::Rect {
+                x: 0.0,
+                y: 0.0,
+                w: canvas.w,
+                h: header_h,
+                colour: bar,
+            });
+            out.push(Draw::Rect {
+                x: 0.0,
+                y: header_h,
+                w: canvas.w,
+                h: 1.0,
+                colour: rule,
+            });
+            let title = crate::studio_browser::ellipsize(&slot_ui::label_text(&studio.cart), 34);
+            if let Some(&(tex, tw, th)) = self
+                .studio_texts
+                .get(&(title, crate::studio_view::Style::Heading))
+            {
+                out.push(Draw::Tex {
+                    x: 28.0,
+                    y: 14.0,
+                    w: tw as f32,
+                    h: th as f32,
+                    tex,
+                    alpha: 0.96,
+                });
+            }
+        }
+        out.push(Draw::Rect {
+            x: 0.0,
+            y: canvas.h - footer_h,
+            w: canvas.w,
+            h: footer_h,
+            colour: bar,
+        });
+        out.push(Draw::Rect {
+            x: 0.0,
+            y: canvas.h - footer_h,
+            w: canvas.w,
+            h: 1.0,
+            colour: rule,
+        });
+
+        let lay = layout(canvas.w, studio);
+        let y_off = ((canvas.h - footer_h - header_h - 422.0) / 2.0 + header_h)
+            .max(header_h)
+            .floor();
+        let tilt = CART_TILT.to_radians();
+        let v = view(canvas.w, studio);
+
+        for item in &v.items {
+            match item {
+                Item::Cart => {
+                    if let Some([(int_tex, _, _), (back_tex, _, _)]) = self.studio_under {
+                        out.push(Draw::Turned {
+                            x: lay.cart_x,
+                            y: lay.cart_y + y_off,
+                            w: lay.cart_w,
+                            h: lay.cart_h,
+                            tex: back_tex,
+                            alpha: 1.0,
+                            turn: tilt,
+                        });
+                        out.push(Draw::Turned {
+                            x: lay.cart_x,
+                            y: lay.cart_y + y_off,
+                            w: lay.cart_w,
+                            h: lay.cart_h,
+                            tex: int_tex,
+                            alpha: 1.0,
+                            turn: tilt,
+                        });
+                    }
+                    if let Some((tex, _, _)) = self.studio_face {
+                        out.push(Draw::Turned {
+                            x: lay.cart_x,
+                            y: lay.cart_y + y_off,
+                            w: lay.cart_w,
+                            h: lay.cart_h,
+                            tex,
+                            alpha: 1.0,
+                            turn: tilt,
+                        });
+                    }
+                }
+                Item::Rect { x, y, w, h, color } => {
+                    out.push(Draw::Rect {
+                        x: *x,
+                        y: *y + y_off,
+                        w: *w,
+                        h: *h,
+                        colour: *color,
+                    });
+                }
+                Item::Dot { x, y, size, alpha } => {
+                    out.push(Draw::Rect {
+                        x: *x,
+                        y: *y + y_off,
+                        w: *size,
+                        h: *size,
+                        colour: [1.0, 1.0, 1.0, *alpha],
+                    });
+                }
+                Item::Chip {
+                    cell,
+                    row,
+                    x,
+                    y,
+                    selected,
+                } => {
+                    let cy = *y + y_off;
+                    if *selected {
+                        let pad = 2.0;
+                        let bx = *x - pad;
+                        let by = cy - pad;
+                        let bw = CHIP_SIZE + pad * 2.0;
+                        let bh = CHIP_SIZE + pad * 2.0;
+                        let b = 2.0;
+                        out.push(Draw::Rect {
+                            x: bx,
+                            y: by,
+                            w: bw,
+                            h: bh,
+                            colour: [1.0, 1.0, 1.0, 0.16],
+                        });
+                        for (rx, ry, rw, rh) in [
+                            (bx, by, bw, b),
+                            (bx, by + bh - b, bw, b),
+                            (bx, by + b, b, bh - 2.0 * b),
+                            (bx + bw - b, by + b, b, bh - 2.0 * b),
+                        ] {
+                            out.push(Draw::Rect {
+                                x: rx,
+                                y: ry,
+                                w: rw,
+                                h: rh,
+                                colour: [1.0, 1.0, 1.0, 0.92],
+                            });
+                        }
+                    }
+                    if let Some((tex, aw, ah, csize)) = self.studio_chips {
+                        let uw = csize as f32 / aw as f32;
+                        let vh = csize as f32 / ah as f32;
+                        let u0 = (*cell * csize) as f32 / aw as f32;
+                        let v0 = (*row * csize) as f32 / ah as f32;
+                        out.push(Draw::Part {
+                            x: *x,
+                            y: cy,
+                            w: CHIP_SIZE,
+                            h: CHIP_SIZE,
+                            tex,
+                            alpha: 1.0,
+                            uv: [u0, v0, uw, vh],
+                        });
+                    }
+                }
+                Item::Text {
+                    text,
+                    style,
+                    align,
+                    x,
+                    y,
+                    alpha,
+                    scale,
+                } => {
+                    if let Some(&(tex, tw, th)) = self.studio_texts.get(&(text.clone(), *style)) {
+                        let w = tw as f32 * *scale;
+                        let h = th as f32 * *scale;
+                        let dx = match align {
+                            Align::Left => *x,
+                            Align::Center => *x - w / 2.0,
+                            Align::Right => *x - w,
+                        };
+                        out.push(Draw::Tex {
+                            x: dx.round(),
+                            y: (*y + y_off).round(),
+                            w,
+                            h,
+                            tex,
+                            alpha: *alpha,
+                        });
+                    }
+                }
+            }
+        }
+
+        // Bottom legend strip.
+        let legends = studio.legends();
+        let faces: Vec<(TexId, u32, u32)> = legends
+            .iter()
+            .filter_map(|l| self.studio_legends.get(l).copied())
+            .collect();
+        if !faces.is_empty() {
+            let gap = 20.0;
+            let total_w: f32 = faces.iter().map(|(_, w, _)| *w as f32).sum::<f32>()
+                + gap * faces.len().saturating_sub(1) as f32;
+            let mut lx = ((canvas.w - total_w) / 2.0).round();
+            let max_h = faces.iter().map(|(_, _, h)| *h).max().unwrap_or(24) as f32;
+            let ly = (canvas.h - footer_h + (footer_h - max_h) / 2.0).round();
+            for (tex, w, h) in faces {
+                out.push(Draw::Tex {
+                    x: lx,
+                    y: ly,
+                    w: w as f32,
+                    h: h as f32,
+                    tex,
+                    alpha: 0.9,
+                });
+                lx += w as f32 + gap;
+            }
+        }
     }
 }
 
@@ -12072,29 +13810,5 @@ mod tests {
             "a recovered session was still torn down after LINK_LOST_MS"
         );
         assert_eq!(app.link_badge(), LinkBadge::Hosting);
-    }
-
-    #[test]
-    fn selected_cart_and_core_faces_distinguish_duplicate_stems_across_platforms() {
-        let mut app = App::new(vec![
-            test_cart(Platform::PlayStation, "Final Fantasy Tactics"),
-            test_cart(Platform::Psp, "Final Fantasy Tactics"),
-        ]);
-        assert_eq!(
-            app.selected_cart().map(|c| (c.platform, c.stem.as_str())),
-            Some((Platform::PlayStation, "Final Fantasy Tactics"))
-        );
-        app.set_core_board_faces(TexId::from_raw(1), TexId::from_raw(2));
-        assert!(app.core_faces_ready());
-
-        app.apply(Action::GbaDown(Btn::R1));
-        assert_eq!(
-            app.selected_cart().map(|c| (c.platform, c.stem.as_str())),
-            Some((Platform::Psp, "Final Fantasy Tactics"))
-        );
-        assert!(
-            !app.core_faces_ready(),
-            "PS1 core faces were reused for a PSP cart with the same stem"
-        );
     }
 }

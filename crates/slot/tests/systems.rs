@@ -336,22 +336,13 @@ fn a_on_a_core_not_downloaded_yet_downloads_it_into_cores() {
 }
 
 #[test]
-fn the_gba_board_gives_way_to_a_list_once_another_gba_core_is_downloaded() {
+fn the_gba_lists_every_core_it_has_like_any_other_system() {
     let d = card_with(&["GBA/emerald.gba", "GBA/zzz.gba"]);
-    let (mut a, _clock) = app_booting_at(d.path(), CLOCK_IS_SET);
-    a.apply(Action::GbaDown(Btn::Start));
-    assert!(a.core_picker().is_some(), "{:?}", a.phase());
-
-    let d = card_with(&["GBA/emerald.gba", "GBA/zzz.gba"]);
-    let cores = d.path().join(slot_store::CORES_DIR);
-    std::fs::create_dir_all(&cores).unwrap();
-    std::fs::write(cores.join(Core::VbaNext.file_name()), b"pretend").unwrap();
     let (mut a, _clock) = app_booting_at(d.path(), CLOCK_IS_SET);
     press(&mut a, Btn::Start);
-    assert_eq!(a.core_picker(), None);
     let Some(PageModel::List(page)) = a.page_model() else {
         panic!("no core list: {:?}", a.phase());
     };
     let labels: Vec<&str> = page.rows.iter().map(|r| r.label.as_str()).collect();
-    assert_eq!(labels, ["mGBA", "gpSP", "VBA Next", "VBA-M"]);
+    assert_eq!(labels, ["mGBA", "gpSP", "armGBA", "VBA Next", "VBA-M"]);
 }

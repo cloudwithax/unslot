@@ -14,11 +14,17 @@ pub enum QuickRow {
     FastForwardSound,
     Screen,
     Rumble,
+    /// Whether a game shows its frames a second in a corner.
+    ShowFps,
+    /// Which BIOS files each system's games need, and whether they are on the card.
+    Bios,
     /// Whether the D-pad moves the left stick in a game.
     DpadStick,
     /// Which of the device's buttons press each of the game's.
     Controls,
     DateTime,
+    /// The time zone, where BaseOS has `timedatectl` to set it.
+    TimeZone,
     Clock,
     /// Whether the menus click and clack.
     MenuSounds,
@@ -41,6 +47,7 @@ pub enum QuickRow {
     Wallpaper,
     General,
     Recents,
+    ShowHidden,
     ShowTitles,
     BatteryDisplay,
     /// Whether the left stick presses the d-pad.
@@ -58,6 +65,8 @@ pub enum QuickRow {
     WallpaperTint,
     Resume,
     States,
+    /// Older copies of the game's save, to go back to.
+    SaveBackups,
     Settings,
     ExitGame,
     PlayScreen,
@@ -71,6 +80,8 @@ pub enum QuickRow {
     Stretch,
     /// Which disc of a multi-disc game is in the drive.
     Disc,
+    /// The game's cheats, from its `.cht` file, to switch on and off.
+    Cheats,
     Network,
     Wifi,
     WifiNetworks,
@@ -104,6 +115,8 @@ pub enum QuickRow {
     TrophyRoom,
     /// Local playtime summary and game rankings.
     Playtime,
+    /// Onboard Cart Studio for customizing a cartridge's shell, finish, and label.
+    CartStudio,
     /// Linking and syncing playtime with RetroShelf.
     Retroshelf,
     /// Kiosk lock settings: PIN/password, system/game restrictions, and ESRB limit.
@@ -128,12 +141,13 @@ pub enum QuickRow {
 }
 
 /// The rows that are the same whatever the platform, in index order.
-const GENERIC: [QuickRow; 75] = [
+const GENERIC: [QuickRow; 82] = [
     QuickRow::FastForward,
     QuickRow::FastForwardSound,
     QuickRow::Screen,
     QuickRow::Rumble,
     QuickRow::DateTime,
+    QuickRow::TimeZone,
     QuickRow::Clock,
     QuickRow::About,
     QuickRow::Game,
@@ -146,6 +160,7 @@ const GENERIC: [QuickRow; 75] = [
     QuickRow::Wallpaper,
     QuickRow::General,
     QuickRow::Recents,
+    QuickRow::ShowHidden,
     QuickRow::ShowTitles,
     QuickRow::WallpaperTint,
     QuickRow::Resume,
@@ -181,6 +196,7 @@ const GENERIC: [QuickRow; 75] = [
     QuickRow::Achievements,
     QuickRow::TrophyRoom,
     QuickRow::Playtime,
+    QuickRow::CartStudio,
     QuickRow::Retroshelf,
     QuickRow::Kiosk,
     QuickRow::Cast,
@@ -204,6 +220,10 @@ const GENERIC: [QuickRow; 75] = [
     QuickRow::Hostname,
     QuickRow::SleepAfter,
     QuickRow::PowerOffAfter,
+    QuickRow::ShowFps,
+    QuickRow::Bios,
+    QuickRow::Cheats,
+    QuickRow::SaveBackups,
 ];
 
 /// How many rows each platform has of its own: page, shader, shader parameters, colour correction,
@@ -300,12 +320,13 @@ impl QuickRow {
         all
     };
 
-    pub const MAIN: [QuickRow; 8] = [
+    pub const MAIN: [QuickRow; 9] = [
         QuickRow::General,
         QuickRow::Screen,
         QuickRow::Game,
         QuickRow::Network,
         QuickRow::Online,
+        QuickRow::CartStudio,
         QuickRow::Playtime,
         QuickRow::Power,
         QuickRow::About,
@@ -330,7 +351,7 @@ impl QuickRow {
         QuickRow::Hostname,
     ];
 
-    pub const ONLINE: [QuickRow; 10] = [
+    pub const ONLINE: [QuickRow; 11] = [
         QuickRow::ArtAsleep,
         QuickRow::AutoCores,
         QuickRow::Upload,
@@ -341,9 +362,10 @@ impl QuickRow {
         QuickRow::Retroshelf,
         QuickRow::Updates,
         QuickRow::Cores,
+        QuickRow::Bios,
     ];
 
-    pub const GENERAL: [QuickRow; 15] = [
+    pub const GENERAL: [QuickRow; 17] = [
         QuickRow::BatteryDisplay,
         QuickRow::BootLogo,
         QuickRow::Clock,
@@ -353,15 +375,17 @@ impl QuickRow {
         QuickRow::MenuSounds,
         QuickRow::Recents,
         QuickRow::Saturation,
+        QuickRow::ShowHidden,
         QuickRow::TvSound,
         QuickRow::Theme,
         QuickRow::Wallpaper,
         QuickRow::WallpaperTint,
         QuickRow::DateTime,
+        QuickRow::TimeZone,
         QuickRow::Kiosk,
     ];
 
-    pub const GAME: [QuickRow; 12] = [
+    pub const GAME: [QuickRow; 14] = [
         QuickRow::EjectSave,
         QuickRow::DpadStick,
         QuickRow::Disc,
@@ -372,13 +396,16 @@ impl QuickRow {
         QuickRow::Rewind,
         QuickRow::Rumble,
         QuickRow::RunAhead,
+        QuickRow::ShowFps,
         QuickRow::Turbo,
         QuickRow::Controls,
+        QuickRow::Cheats,
     ];
 
-    pub const PLAY: [QuickRow; 5] = [
+    pub const PLAY: [QuickRow; 6] = [
         QuickRow::Resume,
         QuickRow::States,
+        QuickRow::SaveBackups,
         QuickRow::Settings,
         QuickRow::PlayCast,
         QuickRow::ExitGame,
@@ -473,12 +500,14 @@ impl QuickRow {
                 None => QuickRow::MAIN.to_vec(),
             },
             QuickRow::Disc
+            | QuickRow::Cheats
             | QuickRow::FastForward
             | QuickRow::FastForwardSound
             | QuickRow::Rewind
             | QuickRow::RunAhead
             | QuickRow::Turbo
             | QuickRow::Rumble
+            | QuickRow::ShowFps
             | QuickRow::DpadStick
             | QuickRow::LeftStick
             | QuickRow::Controls
@@ -487,6 +516,7 @@ impl QuickRow {
             QuickRow::Wallpaper
             | QuickRow::WallpaperTint
             | QuickRow::DateTime
+            | QuickRow::TimeZone
             | QuickRow::Clock
             | QuickRow::MenuSounds
             | QuickRow::Haptics
@@ -494,6 +524,7 @@ impl QuickRow {
             | QuickRow::Theme
             | QuickRow::BootLogo
             | QuickRow::Recents
+            | QuickRow::ShowHidden
             | QuickRow::ShowTitles
             | QuickRow::BatteryDisplay
             | QuickRow::Saturation
@@ -501,6 +532,7 @@ impl QuickRow {
             | QuickRow::Kiosk => QuickRow::GENERAL.to_vec(),
             QuickRow::Resume
             | QuickRow::States
+            | QuickRow::SaveBackups
             | QuickRow::Settings
             | QuickRow::PlayCast
             | QuickRow::ExitGame => QuickRow::PLAY.to_vec(),
@@ -521,6 +553,7 @@ impl QuickRow {
             | QuickRow::Retroshelf
             | QuickRow::Updates
             | QuickRow::Cores
+            | QuickRow::Bios
             | QuickRow::AutoCores => QuickRow::ONLINE.to_vec(),
             QuickRow::SleepAfter
             | QuickRow::PowerOffAfter
@@ -610,9 +643,12 @@ impl QuickRow {
             QuickRow::FastForwardSound => "Fast Forward Sound",
             QuickRow::Screen => "Screen",
             QuickRow::Rumble => "Rumble",
+            QuickRow::ShowFps => "Show FPS",
+            QuickRow::Bios => "BIOS",
             QuickRow::DpadStick => "D-Pad as Stick",
             QuickRow::Controls => "Controls",
             QuickRow::DateTime => "Date & Time",
+            QuickRow::TimeZone => "Time Zone",
             QuickRow::Clock => "Clock",
             QuickRow::MenuSounds => "Menu Sounds",
             QuickRow::Haptics => "Haptics",
@@ -628,6 +664,7 @@ impl QuickRow {
             QuickRow::Wallpaper => "Wallpaper",
             QuickRow::General => "General",
             QuickRow::Recents => "Recents",
+            QuickRow::ShowHidden => "Show Hidden Games",
             QuickRow::ShowTitles => "Game Titles",
             QuickRow::BatteryDisplay => "Battery Display",
             QuickRow::LeftStick => "Left Stick as D-Pad",
@@ -636,6 +673,7 @@ impl QuickRow {
             QuickRow::WallpaperTint => "Wallpaper Tint",
             QuickRow::Resume => "Resume",
             QuickRow::States => "States",
+            QuickRow::SaveBackups => "Save Backups",
             QuickRow::Settings => "Settings",
             QuickRow::ExitGame => "Exit Game",
             QuickRow::PlayScreen => "Screen",
@@ -650,6 +688,7 @@ impl QuickRow {
             QuickRow::Stretch | QuickRow::StretchOf(_) => "Stretch",
             QuickRow::ScreenOf(p) => p.name(),
             QuickRow::Disc => "Disc",
+            QuickRow::Cheats => "Cheats",
             QuickRow::Network => "Network",
             QuickRow::Wifi => "Wi-Fi",
             QuickRow::WifiNetworks => "Networks",
@@ -668,6 +707,7 @@ impl QuickRow {
             QuickRow::Achievements => "RetroAchievements",
             QuickRow::TrophyRoom => "Trophy Room",
             QuickRow::Playtime => "Playtime",
+            QuickRow::CartStudio => "Cart Studio",
             QuickRow::Retroshelf => "RetroShelf",
             QuickRow::Kiosk => "Kiosk Mode",
             QuickRow::Hardcore => "Hardcore Achievements",
@@ -682,8 +722,10 @@ impl QuickRow {
         matches!(
             self,
             QuickRow::DateTime
+                | QuickRow::TimeZone
                 | QuickRow::Hostname
                 | QuickRow::Controls
+                | QuickRow::Cheats
                 | QuickRow::About
                 | QuickRow::Screen
                 | QuickRow::Game
@@ -691,6 +733,7 @@ impl QuickRow {
                 | QuickRow::Kiosk
                 | QuickRow::Resume
                 | QuickRow::States
+                | QuickRow::SaveBackups
                 | QuickRow::Settings
                 | QuickRow::ExitGame
                 | QuickRow::PlayScreen
@@ -707,11 +750,13 @@ impl QuickRow {
                 | QuickRow::Services
                 | QuickRow::Updates
                 | QuickRow::Cores
+                | QuickRow::Bios
                 | QuickRow::GameArt
                 | QuickRow::Romm
                 | QuickRow::Achievements
                 | QuickRow::TrophyRoom
                 | QuickRow::Playtime
+                | QuickRow::CartStudio
                 | QuickRow::Retroshelf
                 | QuickRow::Power
                 | QuickRow::Restart
@@ -1120,24 +1165,9 @@ pub fn quick_legend_faces(ink: [u8; 3]) -> [UndoFace; 7] {
         ),
         with_hint(button_face(ButtonLegend::A), "Open", hint, false),
         with_hint(button_face(ButtonLegend::B), "Resume", hint, true),
-        with_hint(button_face(ButtonLegend::X), "Restart", hint, false),
+        with_hint(button_face(ButtonLegend::X), "Flip", hint, false),
         with_hint(button_face(ButtonLegend::X), "Hide", hint, false),
         with_hint(button_face(ButtonLegend::X), "Show", hint, false),
-    ]
-}
-
-/// Cancel, Swap, Choose. Swap keeps the button before the word, the way the old arrows did.
-pub fn core_button_legends() -> Vec<UndoFace> {
-    vec![
-        with_hint(button_face(ButtonLegend::B), "Cancel", None, true),
-        with_hint(
-            button_pair(ButtonLegend::Left, ButtonLegend::Right),
-            "Swap",
-            None,
-            true,
-        ),
-        with_hint(button_face(ButtonLegend::A), "Choose", None, false),
-        with_hint(button_face(ButtonLegend::Y), "All GBA", None, false),
     ]
 }
 

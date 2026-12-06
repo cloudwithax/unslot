@@ -2,29 +2,26 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/brand/unslot-dark.svg">
-  <img src="assets/brand/unslot-light.svg" width="420" alt="unslot.">
+  <img src="assets/brand/unslot-light.svg" width="420" height="200" alt="unslot.">
 </picture>
 
-**A skeuomorphic, multi-system frontend for Anbernic's H700 handhelds, running on [BaseOS](https://github.com/pvaibhav/BaseOS).**
+**The only fully featured skeuomorphic frontend for [BaseOS](https://github.com/pvaibhav/BaseOS), tailored to your RG XX series handheld.**
 
-A fork of [slot](https://github.com/BrandonKowalski/slot) that takes its cart shelves far past the
-Game Boy: **fifty-six systems**, from arcade boards to the PSP, with Wi-Fi and Bluetooth, analog
-sticks, search across every shelf, RetroAchievements, bezels, casting to a TV, network services and
-signed updates over the air.
+
 
 <a href="LICENSE"><img src="https://img.shields.io/github/license/cloudwithax/unslot?style=for-the-badge&labelColor=242429&color=4d4d57" height="32" alt="License"></a>
 <a href="https://github.com/cloudwithax/unslot/releases"><img src="https://img.shields.io/github/v/release/cloudwithax/unslot?style=for-the-badge&labelColor=242429&color=e8473f" height="32" alt="Release"></a>
+<a href="https://github.com/cloudwithax/unslot/releases/latest"><img src="https://img.shields.io/github/v/release/cloudwithax/unslot?style=for-the-badge&label=Download&labelColor=242429&color=e8473f" height="32" alt="Download latest release"></a>
+<a href="https://unslot.clxud.dev/docs"><img src="https://img.shields.io/badge/Docs-open-e8473f?style=for-the-badge&labelColor=242429" height="32" alt="Read the documentation"></a>
 
 </div>
 
-Join the [unslot Discord](https://discord.gg/uBZPeKrmyQ) for questions, sharing setups, and talking about the project.
 
 <p align="center">
 <img src=".github/resources/screenshots/unslot/shelf-pc-engine.png" width="49%" alt="PC Engine HuCards on the shelf over a pixel-art city">
 <img src=".github/resources/screenshots/unslot/shelf-playstation.png" width="49%" alt="A PlayStation disc on the shelf, its system named above the slot">
 </p>
 
----
 
 ## What it does
 
@@ -32,18 +29,22 @@ Join the [unslot Discord](https://discord.gg/uBZPeKrmyQ) for questions, sharing 
 - **Wi-Fi** with an on-screen keyboard, and **Bluetooth** controllers and headphones.
 - **Analog sticks** on the models that have them.
 - **Services:** SSH and SFTP, sharing the card over SMB, Syncthing (add the device by scanning its ID), Tailscale (sign in by scanning a code) and WireGuard.
-- **Updates over the air**, for unslot and for BaseOS under it, with an automatic rollback if a new version never starts.
+- **Updates over the air**, for unslot and for BaseOS under it, with an automatic rollback if a new version never starts, release notes under **What's New** before installing, and a one-time summary the first time a new version boots.
 - **Game Art** finds a label for each game online, matched by CRC and file name. It keeps going while you play, and each label shows on the shelf as soon as it is found.
+- **Game info:** press B on the shelf to open the game's Info: its year, genre, developer, publisher, players, your playtime and its synopsis, in your `region=` language when ScreenScraper has it. Game Art keeps it beside each label it finds from ScreenScraper, and Find Missing Art fills it in for games that already have a label, leaving the label alone. Left and Right turn the pages.
 - **RomM:** sign in to your own [RomM](https://github.com/rommapp/romm) server by scanning a code, fetch its games onto the shelf or send them from RomM's web page, keep saves in step with RomM (and with Grout handhelds), and take each game's art from RomM in place of Game Art's.
 - **Playtime & RetroShelf:** tracks active playtime for every game across all systems in `Config/playtime.json`, shows a game's total time on the shelf and a ranked **Playtime** breakdown in the menu (with sort by Most played, Recent or A-Z and A to jump to any game), and optionally links to [RetroShelf](https://www.retroshelf.org) via QR code under Settings → Online → RetroShelf to sync play sessions automatically when online.
 - **Menu sounds and haptics:** recorded clicks of real buttons and switches, and a nudge of the rumble motor when a cart goes home or a setting changes. Both can be turned off in Settings → General.
 - **Search:** X on the shelf finds a game by name on every system's shelf, with each result's cart, card or disc beside it, and A takes the slot to it.
+- **Random game:** X on the Search results, or Done on an empty search, takes the slot to a game picked from every visible system's shelf, never the one it picked last.
+- **Hide a game:** hold B on the shelf for a moment to take the highlighted game off every shelf, Recents, Favorites and Search, for a stray BIOS file or the second disc of a set. The list is `Config/hidden.txt`, one path from the root of the card per line (`Games/PSX/Game (Disc 2).cue`; `#` starts a note), so it can be edited by hand. Settings → General → **Show Hidden Games** puts them back on the shelves, and holding B on one then brings it back for good. Game Art, RomM and scraping still see hidden games.
 - **RetroAchievements**, softcore or hardcore, and they keep working offline once a game's set is cached.
 - **Bezels** for every system, with R. Savant's H700 overlay pack built in, and **custom shaders** from RetroArch `.glsl` files.
 - **Apps:** Files, Books, Manuals, Gallery and Music on their own shelf, and PortMaster-style ports in `Ports` on theirs, as discs.
 - **Cast to a TV** over Wi-Fi, to a Chromecast or Google TV, or to a Miracast TV over Wi-Fi Direct.
 - **Controls:** remap the game's buttons for every game, for one system or for one game, and use the D-pad as the left stick on handhelds without one.
 - **Upload from Phone:** scan a code to send the card any file or folder, a wallpaper or a bezel from a phone or computer on the same Wi-Fi. Sort for Me puts games on their shelves and music, books, pictures and videos where their apps read; or pick any folder on the card.
+- **Take it with you:** the same page goes the other way too. One tap downloads a zip of Saves, States and Config (streamed, so a big States folder is fine), the screenshots on the card are listed newest first to save, and Download logs gives a zip of Logs with your version and handheld, minus anything that looks like a login or key. The backup leaves out sign-ins, Wi-Fi passwords, VPN and Syncthing keys and the kiosk lock, so you sign in again after restoring. Like sending, the page is open to anyone on the Wi-Fi who has the page, and only while Upload from Phone is open.
 - **Wallpapers:** a bundled set, or any PNG or JPG of your own.
 
 Everything slot does is still here: the carts, the shelves, the link cable, the in-game menu and the save handling.
@@ -59,13 +60,15 @@ and video playback use the bundled `System/bin/mutool` and `System/bin/ffmpeg`.
 Ports run with unslot closed, which comes back when they end. Ports from
 [PortMaster](https://portmaster.games) run as they are: put the port's `.sh` and its folder in
 `Ports`, as PortMaster lays them out, with any game files the port asks for. unslot brings the
-parts of PortMaster their scripts use, with bash, `zip`, gptokeyb, LÖVE, PortMaster's patcher and
-the SDL the H700 needs; it maps the handheld's buttons as printed, scales a port's picture to fill
-the screen, and keeps the volume keys working. Select + Start quits a port that takes
-gptokeyb's keys. A port that needs one of PortMaster's runtimes, such as Godot or Mono, asks
-before it starts whether to download it from PortMaster, over Wi-Fi; runtimes are kept in
-`System/PortMaster/libs`, through updates. A port that needs a library unslot does not bring and
-BaseOS has not got may still not start; `Logs/ports.log` says why.
+parts of PortMaster their scripts use, with bash, Python 3, `zip`/`unzip`, `patch`, `jq`, `file`,
+`zstd`, `make`, gptokeyb, LÖVE, PortMaster's patcher, the SDL the H700 needs, and the standard
+Ubuntu 22.04 (plus OpenSSL 1.1) shared libraries for both 64-bit `aarch64` and 32-bit `armhf`
+ports; it maps the handheld's buttons as printed, scales a port's picture to fill the screen, and
+keeps the volume keys working. Select + Start quits a port that takes gptokeyb's keys. A port that
+needs one of PortMaster's runtimes, such as Godot or Mono, asks before it starts whether to
+download it from PortMaster, over Wi-Fi; runtimes are kept in `System/PortMaster/libs`, through
+updates. A port that needs an uncommon library unslot does not bring and BaseOS has not got may
+still not start; `Logs/ports.log` says why.
 
 **Settings → Online** holds Upload from Phone, Game Art, RomM, Art While Asleep, RetroAchievements,
 Trophy Room, RetroShelf, Updates, Cores and **Auto-Update Cores**, which fetches new builds of the cores on the card once a
@@ -75,6 +78,16 @@ press. Settings → Network keeps Wi-Fi, Bluetooth, Cast and services.
 Turn on **Art While Asleep** to find missing labels during standby with Wi-Fi connected. The
 search postpones shutdown while charging or above 20% battery. The selected
 Power Off After timeout starts again after scraping finishes.
+
+**Show FPS**, under Settings → Gameplay, puts the frames a second the core is running at in the
+game's top left corner, beside the rate it aims for, such as `59.9 / 60`, updated about twice a
+second. Fast forward shows the real, higher rate. It is drawn over the game, so a screenshot or a
+cast shows it too.
+
+**Settings → Online → BIOS** lists, for each system whose games are on the card, the BIOS files it
+uses: Present, Wrong file (empty, or a GBA BIOS that is not the real one), Missing, or Optional for
+a file the core plays without. A name followed by `+3` is one of four that would do. The page
+reads the card each time it opens and does not check a file's contents beyond that.
 
 **Settings → Power:** **Sleep After** is Off by default, or 1, 3, 5 or 10 minutes
 without input, on the shelf, in menus or in games. Sleeping saves the game and leaves its
@@ -143,6 +156,14 @@ pausing cannot step through a game a few frames at a time.
 A ROM or disc whose hash RetroAchievements does not know, often another region's release, falls back
 to the set of the game of the same title there, in softcore, as another release's memory may not
 line up for every achievement.
+
+**Cheats:** put a game's RetroArch `.cht` file in `Cheats/<Folder>/`, named as the game is (`Cheats/SNES/Chrono Trigger (USA).cht`; a file that differs only in its tags, such as the region, is taken too). A game that has one gets a **Cheats** page under Gameplay in its menu, with each cheat by its description to switch on and off; what is on is kept in `Config/Cheats` and comes back the next time the game starts. unslot gives the core each cheat's code, so a cheat works as the core reads codes (Game Genie, Action Replay, GameShark and the like); a RetroArch memory cheat, which has an address and no code, is skipped. In hardcore achievements there are no cheats; in softcore they are allowed, as in RetroArch. Sort for Me puts a `.cht` in `Cheats`, keeping the folders it was sent in.
+
+**ROM patches:** put an `.ips`, `.bps` or `.ups` file beside a cartridge ROM in `Games/<Folder>/` with the same name as the game, and unslot applies it in memory as the game loads without modifying the ROM. BPS and UPS checksums are verified before starting. Saves and states stay under the ROM's own name.
+
+**Save backups:** before a libretro game starts, unslot copies its existing battery save into `Saves/<Folder>/.backups/`, keeping the five newest distinct copies. Choose **Save Backups** in the in-game menu to restore an older copy and restart the game with it.
+
+**Time zone:** on BaseOS 1.5 and later, Settings → General → **Time Zone** picks your region and city and updates the handheld's clock immediately without a restart.
 
 **Offline achievements:** launch a game online once to cache its achievement definitions. Supported
 cores can then earn achievements offline, including after a restart. Unsent awards remain in
@@ -230,15 +251,17 @@ A `.pak` is the release's `MinUI.zip`, untouched, with its version and checksum 
 
 | Folder | What goes there |
 |---|---|
-| `Games/<Folder>` | Your games, by the folder in the table above. A multi-disc game goes in once, as an `.m3u` playlist; swap discs from Gameplay in the game menu. |
-| `Labels/<Folder>` | A label for a game, as `<game>.png`. Game Art fills these in for you. Real carts and discs it fetches go in `Renders` beside them. |
-| `Saves/<Folder>`, `States/<Folder>` | Saves and save states, by system. |
+| `Games/<Folder>` | Your games, by the folder in the table above. A multi-disc game goes in once, as an `.m3u` playlist; swap discs from Gameplay in the game menu. An `.ips`, `.bps` or `.ups` patch with the same name as a cartridge ROM is applied on load. |
+| `Labels/<Folder>` | A label for a game, as `<game>.png`. Game Art fills these in for you. Real carts and discs it fetches go in `Renders` beside them. Game info goes in `Info` beside them, as `<game>.txt`; Clear All Art leaves it. |
+| `Saves/<Folder>`, `States/<Folder>` | Saves and save states, by system. Before a libretro game starts, its existing save is backed up in `Saves/<Folder>/.backups/` (newest five distinct copies). Saves and save states from KNULLI or RetroArch (`.srm`, `.state`, `.state1`, `.state.auto`) can be copied straight in: states are taken in once at boot, `.state.auto` as where the game resumes, and the originals moved to `States/<Folder>/Imported`. A state only loads on the core that made it. |
 | `BIOS` | BIOS files, by the names in the table above, some in a folder of the core's. |
 | `Wallpapers` | Your own wallpapers, PNG or JPG. |
 | `Bezels/<Folder>` | Your own bezels, as PNGs with an optional `.info` or RetroArch `.cfg`. |
 | `Shaders` | Single-pass RetroArch `.glsl` files, or a `.glslp` preset with its shader. |
 | `Books`, `Manuals/<Folder>`, `Pictures`, `Music` | What the Books, Manuals, Gallery and Music apps read. Gallery plays videos from `Pictures` too. |
 | `Ports` | Ports, laid out as PortMaster does. |
+| `Cheats/<Folder>` | A game's cheats, as a RetroArch `.cht` named for it. |
+| `Config/Cheats` | Which of a game's cheats are on, as `<Folder>/<game>.txt`. |
 | `Config/Remaps` | Button maps: `All.txt`, `<SYSTEM>.txt` and `<SYSTEM>/<game>.txt`. |
 | `Config/retroachievements` | Achievements earned offline, until the service confirms them. Keep it with your saves. |
 | `Config/wireguard` | WireGuard tunnels, as wg-quick `.conf` files. |

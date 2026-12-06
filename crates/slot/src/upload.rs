@@ -6,12 +6,15 @@ use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use slot_store::Platform;
 
 use crate::apps::files::Kind;
+use crate::custom_cores::{
+    extract_core_from_bytes, inspect_github, install_custom_core, GitHubInspection,
+};
 
 /// The port asked for first; any free one if something else has it.
 pub const PORT: u16 = 8080;
@@ -20,6 +23,10 @@ const WALLPAPER_MAX: u64 = 64 << 20;
 /// `to` for a bezel: this, then the system's folder, as `bezel:GBA`.
 const BEZEL: &str = "bezel:";
 const BEZEL_MAX: u64 = 32 << 20;
+/// `to` for an external libretro core upload: `core` (auto-detect) or `core:GBA,GB`.
+const CORE: &str = "core";
+const CORE_PREFIX: &str = "core:";
+const CORE_MAX: u64 = 64 << 20;
 /// `to` for a folder picked on the page: this, then its path from the card's root.
 const FOLDER: &str = "dir:";
 /// `to` for files each put where its kind goes.
@@ -38,6 +45,8 @@ pub enum Landed {
     /// In the system's folder in `bezel::GAME_BEZELS`, by its name: a PNG, or the `.info`
     /// beside one that says where its window is.
     Bezel(Platform, String),
+    /// An external libretro core installed into `Cores/`.
+    Core(String),
     /// Anywhere else on the card, by its path from the root.
     File(PathBuf),
 }
@@ -76,10 +85,11 @@ impl Drop for Upload {
 }
 
 fn serve(listener: TcpListener, root: &Path, stop: &AtomicBool, tx: &Sender<Landed>) {
+    let inspected: Mutex<Option<(String, GitHubInspection)>> = Mutex::new(None);
     while !stop.load(Ordering::Relaxed) {
         match listener.accept() {
             Ok((stream, _)) => {
-                if let Err(e) = handle(stream, root, tx) {
+                if let Err(e) = handle(stream, root, tx, &inspected) {
                     eprintln!("slot: upload: {e}");
                 }
             }
@@ -94,7 +104,12 @@ fn serve(listener: TcpListener, root: &Path, stop: &AtomicBool, tx: &Sender<Land
     }
 }
 
-fn handle(stream: TcpStream, root: &Path, tx: &Sender<Landed>) -> std::io::Result<()> {
+fn handle(
+    stream: TcpStream,
+    root: &Path,
+    tx: &Sender<Landed>,
+    inspected: &Mutex<Option<(String, GitHubInspection)>>,
+) -> std::io::Result<()> {
     stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(Duration::from_secs(30)))?;
     let mut out = stream.try_clone()?;
@@ -116,6 +131,11 @@ fn handle(stream: TcpStream, root: &Path, tx: &Sender<Landed>) -> std::io::Resul
         }
     }
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    if method == "GET" {
+        if let Some(sent) = crate::upload_export::route(&mut out, root, path, query) {
+            return sent;
+        }
+    }
     match (method, path) {
         ("GET", "/") => reply(&mut out, "200 OK", "text/html; charset=utf-8", &page()),
         ("GET", "/folders") => match param(query, "path").as_deref().map(relative) {
@@ -144,42 +164,201 @@ fn handle(stream: TcpStream, root: &Path, tx: &Sender<Landed>) -> std::io::Resul
                 "That name will not do",
             ),
         },
+        ("GET", "/cores") => {
+            let json = cores_json(root);
+            reply(&mut out, "200 OK", "application/json", &json)
+        }
+        ("POST", "/core/github/inspect") => {
+            let repo = param(query, "repo").unwrap_or_default();
+            match inspect_github(&repo) {
+                Ok(found) => {
+                    let body = inspection_json(&found);
+                    if let Ok(mut guard) = inspected.lock() {
+                        *guard = Some((repo.trim().to_string(), found));
+                    }
+                    reply(&mut out, "200 OK", "application/json", &body)
+                }
+                Err(why) => reply(
+                    &mut out,
+                    "400 Bad Request",
+                    "application/json",
+                    &error_json(&why),
+                ),
+            }
+        }
+        ("POST", "/core/github/install") => {
+            let repo = param(query, "repo").unwrap_or_default();
+            let raw_plats = param(query, "platforms").unwrap_or_default();
+            let found = {
+                let cached = inspected.lock().ok().and_then(|guard| {
+                    guard
+                        .as_ref()
+                        .filter(|(k, ins)| {
+                            k.eq_ignore_ascii_case(repo.trim())
+                                || ins.repo.eq_ignore_ascii_case(repo.trim())
+                        })
+                        .map(|(_, ins)| ins.clone())
+                });
+                match cached {
+                    Some(ins) => Ok(ins),
+                    None => inspect_github(&repo),
+                }
+            };
+            match found {
+                Ok(ins) => {
+                    let platforms = parse_platform_list(&raw_plats, &ins.core.inferred_platforms);
+                    match install_custom_core(
+                        root,
+                        &ins.core,
+                        platforms,
+                        Some(ins.repo.clone()),
+                        Some(ins.tag.clone()),
+                    ) {
+                        Ok(custom) => {
+                            let _ = tx.send(Landed::Core(custom.name.clone()));
+                            let body = format!(
+                                "{{\"ok\":true,\"id\":{},\"name\":{},\"platforms\":[{}]}}",
+                                json_string(&custom.id),
+                                json_string(&custom.name),
+                                custom
+                                    .platforms
+                                    .iter()
+                                    .map(|p| json_string(p.dir_name()))
+                                    .collect::<Vec<_>>()
+                                    .join(","),
+                            );
+                            reply(&mut out, "200 OK", "application/json", &body)
+                        }
+                        Err(why) => reply(
+                            &mut out,
+                            "400 Bad Request",
+                            "application/json",
+                            &error_json(&why),
+                        ),
+                    }
+                }
+                Err(why) => reply(
+                    &mut out,
+                    "400 Bad Request",
+                    "application/json",
+                    &error_json(&why),
+                ),
+            }
+        }
+        ("DELETE", "/core") | ("POST", "/core/remove") => {
+            let id = param(query, "id").unwrap_or_default();
+            if id.is_empty() {
+                return reply(
+                    &mut out,
+                    "400 Bad Request",
+                    "application/json",
+                    &error_json("Missing core id"),
+                );
+            }
+            match slot_store::remove_custom_core(root, &id) {
+                Ok(Some(_)) => reply(&mut out, "200 OK", "application/json", "{\"ok\":true}"),
+                Ok(None) => reply(
+                    &mut out,
+                    "404 Not Found",
+                    "application/json",
+                    &error_json("Core not found"),
+                ),
+                Err(e) => reply(
+                    &mut out,
+                    "500 Internal Server Error",
+                    "application/json",
+                    &error_json(&e.to_string()),
+                ),
+            }
+        }
         ("PUT", "/upload") | ("POST", "/upload") => {
             let Some(length) = length else {
                 return reply(&mut out, "411 Length Required", "text/plain", "No length");
             };
             let to = param(query, "to").unwrap_or_default();
             let name = param(query, "name").unwrap_or_default();
-            match place(root, &to, &name, length) {
-                Ok((dest, _)) if free_bytes(&dest).is_some_and(|free| free < length) => reply(
-                    &mut out,
-                    "507 Insufficient Storage",
-                    "text/plain",
-                    "Not enough room on the card",
-                ),
-                Ok((dest, landed)) => {
-                    let mut body = reader.take(length);
-                    match save(&mut body, &dest, length) {
-                        Ok(()) => {
-                            let saved = match &landed {
-                                Landed::File(path) => match path.parent() {
-                                    Some(dir) if !dir.as_os_str().is_empty() => {
-                                        format!("Saved in {}", dir.display())
+            if to == CORE || to.starts_with(CORE_PREFIX) {
+                if length > CORE_MAX {
+                    return reply(
+                        &mut out,
+                        "400 Bad Request",
+                        "text/plain",
+                        "That core archive is too big",
+                    );
+                }
+                let mut bytes = Vec::with_capacity(length as usize);
+                if let Err(e) = reader.take(length).read_to_end(&mut bytes) {
+                    return reply(
+                        &mut out,
+                        "500 Internal Server Error",
+                        "text/plain",
+                        &e.to_string(),
+                    );
+                }
+                if bytes.len() as u64 != length {
+                    return reply(
+                        &mut out,
+                        "400 Bad Request",
+                        "text/plain",
+                        "The file did not all arrive",
+                    );
+                }
+                match extract_core_from_bytes(&name, &bytes, None) {
+                    Ok(extracted) => {
+                        let raw_plats = to.strip_prefix(CORE_PREFIX).unwrap_or("");
+                        let platforms =
+                            parse_platform_list(raw_plats, &extracted.inferred_platforms);
+                        match install_custom_core(root, &extracted, platforms, None, None) {
+                            Ok(custom) => {
+                                let plats: String = custom
+                                    .platforms
+                                    .iter()
+                                    .map(|p| p.dir_name())
+                                    .collect::<Vec<_>>()
+                                    .join(", ");
+                                let msg = format!("Installed {} ({plats})", custom.name);
+                                let _ = tx.send(Landed::Core(custom.name));
+                                reply(&mut out, "200 OK", "text/plain", &msg)
+                            }
+                            Err(why) => reply(&mut out, "400 Bad Request", "text/plain", &why),
+                        }
+                    }
+                    Err(why) => reply(&mut out, "400 Bad Request", "text/plain", &why),
+                }
+            } else {
+                match place(root, &to, &name, length) {
+                    Ok((dest, _)) if free_bytes(&dest).is_some_and(|free| free < length) => reply(
+                        &mut out,
+                        "507 Insufficient Storage",
+                        "text/plain",
+                        "Not enough room on the card",
+                    ),
+                    Ok((dest, landed)) => {
+                        let mut body = reader.take(length);
+                        match save(&mut body, &dest, length) {
+                            Ok(()) => {
+                                let saved = match &landed {
+                                    Landed::File(path) => match path.parent() {
+                                        Some(dir) if !dir.as_os_str().is_empty() => {
+                                            format!("Saved in {}", dir.display())
+                                        }
+                                        _ => "Saved".into(),
+                                    },
+                                    Landed::Game(platform, _) => {
+                                        format!("On the {} shelf", platform.name())
                                     }
                                     _ => "Saved".into(),
-                                },
-                                Landed::Game(platform, _) => {
-                                    format!("On the {} shelf", platform.name())
-                                }
-                                _ => "Saved".into(),
-                            };
-                            let _ = tx.send(landed);
-                            reply(&mut out, "200 OK", "text/plain", &saved)
+                                };
+                                let _ = tx.send(landed);
+                                reply(&mut out, "200 OK", "text/plain", &saved)
+                            }
+                            Err(e) => {
+                                reply(&mut out, "500 Internal Server Error", "text/plain", &e)
+                            }
                         }
-                        Err(e) => reply(&mut out, "500 Internal Server Error", "text/plain", &e),
                     }
+                    Err(why) => reply(&mut out, "400 Bad Request", "text/plain", why),
                 }
-                Err(why) => reply(&mut out, "400 Bad Request", "text/plain", why),
             }
         }
         _ => reply(&mut out, "404 Not Found", "text/plain", "Not here"),
@@ -258,6 +437,11 @@ pub fn place(
         return Ok((dest, Landed::Bezel(platform, name.to_string())));
     }
     let platform = Platform::from_key(to).ok_or("No such system")?;
+    // A patch goes beside its game, to be applied as the game loads; it is not a game.
+    if crate::patch::is_patch(Path::new(name)) {
+        let rel = Path::new("Games").join(platform.dir_name()).join(name);
+        return Ok((root.join(&rel), Landed::File(rel)));
+    }
     if !platform.accepts(Path::new(name)) {
         return Err("That system does not take that kind of file");
     }
@@ -267,7 +451,7 @@ pub fn place(
 
 /// A path from the card's root as the page sends it, or None if any part of it climbs out of
 /// the card or is hidden. Empty is the root.
-fn relative(path: &str) -> Option<PathBuf> {
+pub(crate) fn relative(path: &str) -> Option<PathBuf> {
     let mut out = PathBuf::new();
     for part in path.split('/').filter(|p| !p.is_empty()) {
         if part.starts_with('.') || part.contains('\\') {
@@ -279,7 +463,7 @@ fn relative(path: &str) -> Option<PathBuf> {
 }
 
 /// Where Sort for Me puts a file: a game on the shelf of the one system that takes it, music,
-/// books, pictures and ports in the folders their apps read, keeping the folders it came in, and
+/// books, pictures, ports and cheat files in the folders their apps read, keeping the folders it came in, and
 /// anything else in Downloads.
 fn sorted(rel: &Path) -> PathBuf {
     let name = rel.file_name().unwrap_or_default();
@@ -291,6 +475,11 @@ fn sorted(rel: &Path) -> PathBuf {
         .filter(|p| p.accepts(rel) && (!lower.ends_with(".png") || lower.ends_with(".p8.png")));
     if let (Some(platform), None) = (games.next(), games.next()) {
         return Path::new("Games").join(platform.dir_name()).join(name);
+    }
+    // A cheat file names no system, so it keeps the folders it came in: send a system's folder
+    // of them and each lands in `Cheats/<folder>`.
+    if lower.ends_with(".cht") {
+        return Path::new(crate::cheats::DIR).join(rel);
     }
     let top = match crate::apps::files::Kind::of(rel) {
         Kind::Picture | Kind::Video => "Pictures",
@@ -308,7 +497,9 @@ fn landed(rel: PathBuf) -> Landed {
     if let (Some("Games"), Some(dir), Some(name), None) =
         (parts.next(), parts.next(), parts.next(), parts.next())
     {
-        if let Some(platform) = Platform::from_key(dir) {
+        if let Some(platform) =
+            Platform::from_key(dir).filter(|_| !crate::patch::is_patch(Path::new(name)))
+        {
             return Landed::Game(platform, name.to_string());
         }
     }
@@ -349,7 +540,7 @@ fn folders(root: &Path, dir: &Path) -> String {
     )
 }
 
-fn json_string(s: &str) -> String {
+pub(crate) fn json_string(s: &str) -> String {
     let mut out = String::from('"');
     for c in s.chars() {
         match c {
@@ -361,6 +552,92 @@ fn json_string(s: &str) -> String {
     }
     out.push('"');
     out
+}
+
+fn error_json(why: &str) -> String {
+    format!("{{\"ok\":false,\"error\":{}}}", json_string(why))
+}
+
+fn parse_platform_list(raw: &str, fallback: &[Platform]) -> Vec<Platform> {
+    let mut out = Vec::new();
+    for part in raw.split(',') {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        if let Some(p) = Platform::from_key(part) {
+            if !matches!(p, Platform::Ports | Platform::Apps) && !out.contains(&p) {
+                out.push(p);
+            }
+        }
+    }
+    if out.is_empty() {
+        fallback.to_vec()
+    } else {
+        out
+    }
+}
+
+fn cores_json(root: &Path) -> String {
+    let cores: Vec<String> = slot_store::read_custom_cores(root)
+        .into_iter()
+        .map(|c| {
+            let plats: Vec<String> = c
+                .platforms
+                .iter()
+                .map(|p| json_string(p.dir_name()))
+                .collect();
+            format!(
+                "{{\"id\":{},\"name\":{},\"file\":{},\"platforms\":[{}],\"repo\":{},\"tag\":{}}}",
+                json_string(&c.id),
+                json_string(&c.name),
+                json_string(&c.file),
+                plats.join(","),
+                c.repo.as_deref().map_or("null".into(), json_string),
+                c.tag.as_deref().map_or("null".into(), json_string),
+            )
+        })
+        .collect();
+    let platforms: Vec<String> = Platform::ALL
+        .iter()
+        .filter(|p| !matches!(p, Platform::Ports | Platform::Apps))
+        .map(|p| {
+            format!(
+                "{{\"key\":{},\"name\":{}}}",
+                json_string(p.dir_name()),
+                json_string(p.name()),
+            )
+        })
+        .collect();
+    format!(
+        "{{\"cores\":[{}],\"platforms\":[{}]}}",
+        cores.join(","),
+        platforms.join(","),
+    )
+}
+
+fn inspection_json(ins: &GitHubInspection) -> String {
+    let plats: Vec<String> = ins
+        .core
+        .inferred_platforms
+        .iter()
+        .map(|p| json_string(p.dir_name()))
+        .collect();
+    format!(
+        "{{\"ok\":true,\"repo\":{},\"tag\":{},\"asset\":{},\"id\":{},\"name\":{},\"file\":{},\"version\":{},\"sha256\":{},\"platforms\":[{}]}}",
+        json_string(&ins.repo),
+        json_string(&ins.tag),
+        json_string(&ins.asset_name),
+        json_string(&ins.core.id),
+        json_string(&ins.core.name),
+        json_string(&ins.core.file_name),
+        ins.core
+            .version
+            .as_deref()
+            .map_or("null".into(), json_string),
+        json_string(&ins.core.sha256),
+        plats.join(","),
+    )
 }
 
 /// The room left where `path` is going, from the nearest folder of it that is there.
@@ -391,7 +668,12 @@ fn save(body: &mut impl Read, dest: &Path, length: u64) -> Result<(), String> {
     }
 }
 
-fn reply(out: &mut TcpStream, status: &str, kind: &str, body: &str) -> std::io::Result<()> {
+pub(crate) fn reply(
+    out: &mut TcpStream,
+    status: &str,
+    kind: &str,
+    body: &str,
+) -> std::io::Result<()> {
     write!(
         out,
         "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -528,6 +810,10 @@ mod tests {
             root.join("Downloads/Game (Disc 1).chd")
         );
         assert_eq!(to("notes.xyz").0, root.join("Downloads/notes.xyz"));
+        assert_eq!(
+            to("SNES/Chrono Trigger (USA).cht").0,
+            root.join("Cheats/SNES/Chrono Trigger (USA).cht")
+        );
     }
 
     #[test]
@@ -640,5 +926,48 @@ mod tests {
         );
         let walked = ask("GET /folders?path=Saves", b"");
         assert!(walked.contains("\"name\":\"Mine\""), "{walked}");
+    }
+
+    #[test]
+    fn cores_endpoint_lists_and_removes_custom_cores_and_page_has_core_section() {
+        let html = page();
+        assert!(html.contains("data-kind=\"core\""));
+        assert!(html.contains("/core/github/inspect"));
+        assert!(!html.contains("https://"));
+
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("Cores")).unwrap();
+        std::fs::write(d.path().join("Cores/test_libretro.so"), b"fake").unwrap();
+        slot_store::upsert_custom_core(
+            d.path(),
+            slot_store::CustomCore {
+                id: "test".into(),
+                name: "TestCore".into(),
+                file: "test_libretro.so".into(),
+                platforms: vec![Platform::Gba],
+                repo: Some("someone/testcore".into()),
+                tag: Some("v1.0".into()),
+                sha256: "abc".into(),
+            },
+        )
+        .unwrap();
+
+        let up = Upload::start(d.path()).unwrap();
+        let ask = |head: &str| {
+            let mut s = TcpStream::connect((Ipv4Addr::LOCALHOST, up.port)).unwrap();
+            write!(s, "{head} HTTP/1.1\r\nContent-Length: 0\r\n\r\n").unwrap();
+            let mut answer = String::new();
+            s.read_to_string(&mut answer).unwrap();
+            answer
+        };
+        let list = ask("GET /cores");
+        assert!(list.starts_with("HTTP/1.1 200"), "{list}");
+        assert!(list.contains("\"name\":\"TestCore\""), "{list}");
+        assert!(list.contains("\"key\":\"GBA\""), "{list}");
+
+        let rm = ask("POST /core/remove?id=test");
+        assert!(rm.starts_with("HTTP/1.1 200"), "{rm}");
+        assert!(!d.path().join("Cores/test_libretro.so").exists());
+        assert!(slot_store::read_custom_cores(d.path()).is_empty());
     }
 }

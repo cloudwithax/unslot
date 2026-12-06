@@ -260,6 +260,41 @@ fn open_here(
     None
 }
 
+/// Opens a user-installed external libretro core from `<root>/Cores/<file>`.
+pub fn open_custom_core(
+    root: &Path,
+    custom: &slot_store::CustomCore,
+    platform: Platform,
+) -> Opened {
+    let bios = root::bios_dir(root);
+    let saves = root::saves_dir(root);
+    let _ = std::fs::create_dir_all(&saves);
+    let path = root.join(slot_store::CORES_DIR).join(&custom.file);
+    if path.exists() {
+        match LibretroCore::open_preset(&path, &bios, &saves, &[]) {
+            Ok(mut opened) => {
+                if platform.spec().native {
+                    opened.set_canvas(Canvas::Native);
+                }
+                let opt_file = format!("{}/core_options/{}.txt", slot_store::CONFIG_DIR, custom.id);
+                for (key, value) in slot_store::ini::read(root, &opt_file) {
+                    opened.set_option(&key, &value);
+                }
+                eprintln!("slot: custom core {}", path.display());
+                return Opened {
+                    core: Box::new(opened),
+                    named: true,
+                };
+            }
+            Err(e) => eprintln!("slot: custom core {}: {e}", path.display()),
+        }
+    }
+    Opened {
+        core: Box::new(MockCore::new()),
+        named: false,
+    }
+}
+
 /// Where the options the player chose on the core options page are kept, one file a core, put
 /// over slot's own each time it opens.
 pub fn options_file(core: Core) -> String {

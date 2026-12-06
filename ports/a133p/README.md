@@ -77,6 +77,9 @@ a reload, a port or a DS game.
 - **Wi-Fi** through slot's own `wpa_supplicant` on `wlan0`.
 - **Bluetooth** uses the firmware's XRadio attachment, waiting for firmware loading to finish,
   and runs bluetoothd from `/etc/bluetooth/bluetoothd`.
+- **USB controllers** plug into the Brick Pro's OTG port on the back; a wired Xbox controller
+  has been confirmed working. **Turn the controller on before plugging it in:** the port does
+  not supply enough power to wake it on its own, the way a console or PC would.
 
 ## PSP
 

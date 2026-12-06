@@ -24,6 +24,129 @@ const OLIVE_LO: u16 = 45;
 const OLIVE_HI: u16 = 75;
 const AMBER: f32 = 38.0;
 
+/// Tag embedded in a `slot-label` PNG `tEXt` chunk so Cart Studio knows a worn label can be
+/// recoloured and what ground colour it opened with.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum LabelTag {
+    Logo([u8; 3]),
+    Text([u8; 3]),
+}
+
+impl LabelTag {
+    pub fn ground(self) -> [u8; 3] {
+        match self {
+            LabelTag::Logo(c) | LabelTag::Text(c) => c,
+        }
+    }
+
+    fn format(self) -> String {
+        let (kind, [r, g, b]) = match self {
+            LabelTag::Logo(c) => ("logo", c),
+            LabelTag::Text(c) => ("text", c),
+        };
+        format!("{kind} {r:02x}{g:02x}{b:02x}")
+    }
+
+    fn parse(text: &str) -> Option<LabelTag> {
+        let (kind, hex) = text.split_once(' ')?;
+        if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        let c = [0, 2, 4].map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap_or(0));
+        match kind {
+            "logo" => Some(LabelTag::Logo(c)),
+            "text" => Some(LabelTag::Text(c)),
+            _ => None,
+        }
+    }
+}
+
+/// Reads the `slot-label` PNG `tEXt` metadata tag from a label file, if present.
+pub fn label_tag(path: &std::path::Path) -> Option<LabelTag> {
+    let bytes = std::fs::read(path).ok()?;
+    label_tag_bytes(&bytes)
+}
+
+pub fn label_tag_bytes(bytes: &[u8]) -> Option<LabelTag> {
+    if bytes.len() < 8 || &bytes[..8] != b"\x89PNG\r\n\x1a\n" {
+        return None;
+    }
+    let mut i = 8usize;
+    while i + 12 <= bytes.len() {
+        let len = u32::from_be_bytes(bytes[i..i + 4].try_into().ok()?) as usize;
+        let kind = &bytes[i + 4..i + 8];
+        let data_end = i + 8 + len;
+        if data_end + 4 > bytes.len() {
+            break;
+        }
+        if kind == b"tEXt" {
+            let data = &bytes[i + 8..data_end];
+            if let Some(rest) = data.strip_prefix(b"slot-label\0") {
+                if let Ok(s) = std::str::from_utf8(rest) {
+                    if let Some(tag) = LabelTag::parse(s) {
+                        return Some(tag);
+                    }
+                }
+            }
+        }
+        i = data_end + 4;
+    }
+    None
+}
+
+fn png_crc(kind: &[u8; 4], data: &[u8]) -> u32 {
+    let mut crc = 0xffff_ffffu32;
+    for &b in kind.iter().chain(data.iter()) {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xedb8_8320
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    !crc
+}
+
+fn insert_tag(png: Vec<u8>, tag: LabelTag) -> Vec<u8> {
+    if png.len() < 12 || &png[png.len() - 8..png.len() - 4] != b"IEND" {
+        return png;
+    }
+    let mut data = b"slot-label\0".to_vec();
+    data.extend_from_slice(tag.format().as_bytes());
+    let iend_at = png.len() - 12;
+    let mut out = Vec::with_capacity(png.len() + 12 + data.len());
+    out.extend_from_slice(&png[..iend_at]);
+    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    out.extend_from_slice(b"tEXt");
+    out.extend_from_slice(&data);
+    out.extend_from_slice(&png_crc(b"tEXt", &data).to_be_bytes());
+    out.extend_from_slice(&png[iend_at..]);
+    out
+}
+
+/// Computes a lighter companion corner colour from `deep` for a custom logo label gradient.
+pub fn pale_for(deep: [u8; 3]) -> [u8; 3] {
+    let [r, g, b] = deep.map(|c| c as f32 / 255.0);
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let l = (max + min) * 0.5;
+    let d = max - min;
+    let s = if d == 0.0 {
+        0.0
+    } else {
+        d / (1.0 - (2.0 * l - 1.0).abs())
+    };
+    let h = hue_of(deep) as f32;
+    let l2 = if l < 0.72 {
+        (l + 0.22).min(0.92)
+    } else {
+        (l - 0.18).max(0.12)
+    };
+    hsl_to_rgb(h, (s * 0.92).min(1.0), l2)
+}
+
 /// The label for a game, `w` by `h`, as a PNG: its logo on a ground coloured from its box art
 /// (or from `fallback_hue` with no box art to go on), else the box art covered onto the label.
 /// None when neither is a picture.
@@ -38,11 +161,30 @@ pub fn scraped_label(
         if trim(&px, lw, lh).is_some() {
             let hue = boxart.and_then(box_hue).unwrap_or(fallback_hue);
             let (deep, pale) = stops(hue, luma(&px));
-            return encode(&compose(&px, lw, lh, w, h, deep, pale), w, h);
+            let png = encode(&compose(&px, lw, lh, w, h, deep, pale), w, h)?;
+            return Some(insert_tag(png, LabelTag::Logo(deep)));
         }
     }
     let rgba = crate::art::cover_bytes(boxart?, w, h)?;
     encode(&rgba, w, h)
+}
+
+/// Composes a clear `logo` PNG onto a diagonal gradient seeded from an explicit `deep` RGB color,
+/// returning a tagged PNG (`slot-label: logo rrggbb`).
+pub fn scraped_label_with_ground(logo: &[u8], deep: [u8; 3], w: u32, h: u32) -> Option<Vec<u8>> {
+    let (px, lw, lh) = decode_png(logo)?;
+    trim(&px, lw, lh)?;
+    let pale = pale_for(deep);
+    let png = encode(&compose(&px, lw, lh, w, h, deep, pale), w, h)?;
+    Some(insert_tag(png, LabelTag::Logo(deep)))
+}
+
+/// Renders a custom-coloured text label PNG for `cart`, tagged with `slot-label: text rrggbb`.
+pub fn text_label_png(cart: &slot_store::Cart, bg: [u8; 3]) -> Option<Vec<u8>> {
+    let (w, h) = crate::cart::label_size(cart);
+    let rgba = crate::cart::generated_label_colored(cart, bg);
+    let png = encode(&rgba, w, h)?;
+    Some(insert_tag(png, LabelTag::Text(bg)))
 }
 
 /// The ground's two corners for a hue, given how bright the logo landing on it is.

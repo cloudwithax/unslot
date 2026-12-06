@@ -161,6 +161,10 @@ pub fn run(root: &Path, command: &mut Command) -> std::io::Result<ExitStatus> {
             actions.extend(gestures.feed(ev, now));
         }
         for a in actions {
+            if a == Action::Screenshot {
+                crate::screenshot::capture_fb0(root);
+                continue;
+            }
             if volume.act(a, now) {
                 if let Err(e) = write_slot_state(root, &volume.state) {
                     eprintln!("slot: port volume: {e}");

@@ -289,3 +289,25 @@ fn a_state_written_before_packing_still_reads() {
     assert_eq!(r.read_resume().unwrap().unwrap(), [7u8; 64]);
     assert_eq!(r.read("2026-08-09_00-00-01").unwrap().0, [8u8; 64]);
 }
+
+#[test]
+fn an_inserted_state_keeps_every_state_there_and_takes_the_next_free_second() {
+    let d = tempdir().unwrap();
+    let r = StateRing::new(d.path(), Platform::Gba, Core::Mgba, "Emerald");
+    for i in 0..RING_MAX {
+        r.push(&[i as u8; 8], b"png", &format!("2026-08-09_00-00-{i:02}"))
+            .unwrap();
+    }
+    let at = slot_store::parse_stamp("2026-08-09_00-00-00").unwrap();
+    r.insert(b"imported", None, at).unwrap();
+    let l = r.list().unwrap();
+    assert_eq!(l.len(), RING_MAX + 1);
+    let new = l
+        .iter()
+        .find(|e| e.stamp == "2026-08-09_00-00-10")
+        .expect("moved on to a free second");
+    assert_eq!(
+        r.read(&new.stamp).unwrap(),
+        (b"imported".to_vec(), Vec::new())
+    );
+}

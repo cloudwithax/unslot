@@ -337,6 +337,16 @@ impl Apps {
         }
     }
 
+    /// Refreshes the open browser if it is currently showing `Pictures` (e.g. after a screenshot).
+    pub fn refresh_pictures(&mut self) {
+        let pics = self.root.join(crate::screenshot::DIR);
+        if let Some(Screen::Browser { browser, .. }) = self.stack.last_mut() {
+            if browser.dir.starts_with(&pics) {
+                browser.reload(None);
+            }
+        }
+    }
+
     /// The music page's tracks: the queue playing, else all of `Music`.
     fn music_rows(&self, view: &MusicView) -> Vec<PathBuf> {
         match view.queue.is_empty() {

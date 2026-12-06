@@ -184,6 +184,9 @@ pub trait RetroCore: Send {
             "the core has no disk control".into(),
         ))
     }
+    /// Gives the core the game's cheats, each as whether it is on and its code, in place of
+    /// any it had. A core with no cheats ignores them.
+    fn set_cheats(&mut self, _cheats: &[(bool, String)]) {}
     fn take_audio(&mut self) -> Vec<i16>;
     fn serialize(&mut self) -> Result<Vec<u8>, CoreError>;
     /// How long a state is, for a core that can write one straight into memory it is given with
@@ -247,6 +250,10 @@ pub trait RetroCore: Send {
     /// Whether the core has stopped for good, as one in a host process has once the host dies.
     fn gone(&self) -> bool {
         false
+    }
+    /// Why the core stopped for good, in words for the player, once it has.
+    fn gone_reason(&self) -> Option<String> {
+        None
     }
     /// A call to the `Sidecar` running beside the core in its host process, and its answer;
     /// None for a core in slot's own, or a host gone.

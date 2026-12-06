@@ -16,14 +16,10 @@ const SIDE_SCALE: f32 = 0.78;
 const SIDE_ALPHA: f32 = 1.0;
 
 pub fn rest_y(h: f32) -> f32 {
-    let y = if h > CART_H as f32 {
-        (OUT_H as f32 - MOUTH_H - h) / 2.0
-    } else {
-        (OUT_H + CART_H) as f32 / 2.0 - h
-    };
-    // A Game Boy pak is 337px in a 422px gap, which centres at 42.5. Snap to a
-    // whole pixel so the 312×337 bitmap hits the RG SP panel 1:1.
-    y.round()
+    // Centre every cartridge (modelled moulds and ScreenScraper cutouts alike) in the
+    // visible space above the slot lip, so a custom shell and a 1px-taller cutout render
+    // never jump vertically relative to each other.
+    ((OUT_H as f32 - MOUTH_H - h) / 2.0).round()
 }
 
 pub fn foot_y(h: f32) -> f32 {
@@ -145,6 +141,17 @@ impl Shelf {
     pub fn unlabel(&mut self, i: usize) {
         if let Some(cart) = self.carts.get_mut(i) {
             cart.label = None;
+            self.clears[i] = OnceLock::new();
+            self.reals[i] = OnceLock::new();
+            self.sizes[i] = OnceLock::new();
+        }
+    }
+
+    /// Updates cart `i`'s custom shell choice and clears all derived mould/render/size caches.
+    pub fn set_shell(&mut self, i: usize, shell: Option<slot_store::ShellChoice>) {
+        if let Some(cart) = self.carts.get_mut(i) {
+            cart.shell = shell;
+            self.shells[i] = OnceLock::new();
             self.clears[i] = OnceLock::new();
             self.reals[i] = OnceLock::new();
             self.sizes[i] = OnceLock::new();

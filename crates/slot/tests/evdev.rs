@@ -530,3 +530,88 @@ fn only_the_skus_nextui_lists_with_a_left_stick_have_one() {
         assert!(!has_left_stick(t), "{t}");
     }
 }
+
+#[test]
+fn usb_xpad_and_ds4_triggers_are_detected_on_z_and_rz_while_bt_xbox_uses_brake_and_gas() {
+    use slot::input::evdev::{
+        trigger_axes_for_pad, Triggers, ABS_BRAKE, ABS_GAS, ABS_RX, ABS_RY, ABS_RZ, ABS_X, ABS_Y,
+        ABS_Z,
+    };
+    // Wired Xbox 360/One/Series / 8BitDo / DS4: X, Y, Z, RX, RY, RZ + hat (0x3003f)
+    assert_eq!(
+        trigger_axes_for_pad("3003f", Some([ABS_X, ABS_Y, ABS_RX, ABS_RY])),
+        Some([ABS_Z, ABS_RZ])
+    );
+    // BT Xbox Wireless: X, Y, Z, RZ sticks + BRAKE/GAS triggers (0x30627)
+    assert_eq!(
+        trigger_axes_for_pad("30627", Some([ABS_X, ABS_Y, ABS_Z, ABS_RZ])),
+        Some([ABS_BRAKE, ABS_GAS])
+    );
+    // Signed trigger ranges (-32768..32767) trip past midpoint 0, not 16383.
+    let mut triggers = Triggers::on_ranges([ABS_Z, ABS_RZ], [(-32768, 32767), (-32768, 32767)]);
+    assert_eq!(triggers.feed(abs(ABS_Z, -32768)), None);
+    assert_eq!(triggers.feed(abs(ABS_Z, -100)), None);
+    assert_eq!(
+        triggers.feed(abs(ABS_Z, 100)),
+        Some(RawEvent::Down(Btn::L2))
+    );
+    assert_eq!(triggers.feed(abs(ABS_Z, -100)), Some(RawEvent::Up(Btn::L2)));
+}
+
+#[test]
+fn hat_feed_hat_never_confuses_raw_abs_z_with_left_stick_steering() {
+    let mut hat = slot::input::evdev::Hat::default();
+    hat.steer_with_stick(true);
+    // Raw ABS_Z (0x02) must never steer the d-pad via feed_hat.
+    assert!(hat.feed_hat(abs(0x02, 255)).is_empty());
+    assert!(hat.feed_hat(abs(0x02, 30000)).is_empty());
+    // Real hat events still work.
+    assert_eq!(hat.feed_hat(abs(0x10, 1)), vec![RawEvent::Down(Btn::Right)]);
+}
+
+#[test]
+fn usb_pad_codes_cover_dpad_buttons_home_back_and_generic_usb_joysticks() {
+    use slot::input::evdev::pad_code_to_btn;
+    assert_eq!(pad_code_to_btn(0x220), Some(Btn::Up));
+    assert_eq!(pad_code_to_btn(0x221), Some(Btn::Down));
+    assert_eq!(pad_code_to_btn(0x222), Some(Btn::Left));
+    assert_eq!(pad_code_to_btn(0x223), Some(Btn::Right));
+    assert_eq!(pad_code_to_btn(158), Some(Btn::Select));
+    assert_eq!(pad_code_to_btn(172), Some(Btn::Menu));
+    assert_eq!(pad_code_to_btn(0x120), Some(Btn::A));
+    assert_eq!(pad_code_to_btn(0x121), Some(Btn::B));
+    assert_eq!(pad_code_to_btn(0x128), Some(Btn::Select));
+    assert_eq!(pad_code_to_btn(0x129), Some(Btn::Start));
+    assert_eq!(pad_code_to_btn(115), Some(Btn::VolUp));
+    assert_eq!(pad_code_to_btn(114), Some(Btn::VolDown));
+}
+
+#[test]
+fn two_axis_usb_retro_pad_and_usb_audio_media_keys_are_classified_accurately() {
+    use slot::input::evdev::{is_pad, is_two_axis_dpad};
+    // Classic 2-axis USB NES/SNES/DragonRise pad: only ABS_X (bit 0) and ABS_Y (bit 1) -> "3".
+    assert!(is_two_axis_dpad("3"));
+    // Full gamepad with hat + sticks -> not a 2-axis digital d-pad.
+    assert!(!is_two_axis_dpad("3003f"));
+    assert!(!is_two_axis_dpad("30003"));
+
+    // USB headset/keyboard with only KEY_VOLUMEUP/DOWN (114/115) is NOT a gamepad!
+    let d = tempfile::tempdir().unwrap();
+    let sys = d.path().join("sys");
+    let dev = d.path().join("dev");
+    let headset = sys.join("event7/device");
+    std::fs::create_dir_all(headset.join("id")).unwrap();
+    std::fs::create_dir_all(headset.join("capabilities")).unwrap();
+    std::fs::write(headset.join("id/bustype"), "0003\n").unwrap();
+    // Bits 114 & 115 are in word 1 (bits 64..127): 1<<(114-64) | 1<<(115-64) = 0xc000000000000
+    std::fs::write(headset.join("capabilities/key"), "c000000000000 0\n").unwrap();
+    assert!(!is_pad(&sys, &dev.join("event7")));
+
+    // USB gamepad with BTN_SOUTH (0x130) IS a gamepad.
+    let pad = sys.join("event8/device");
+    std::fs::create_dir_all(pad.join("id")).unwrap();
+    std::fs::create_dir_all(pad.join("capabilities")).unwrap();
+    std::fs::write(pad.join("id/bustype"), "0003\n").unwrap();
+    std::fs::write(pad.join("capabilities/key"), "1000000000000 0 0 0 0\n").unwrap();
+    assert!(is_pad(&sys, &dev.join("event8")));
+}

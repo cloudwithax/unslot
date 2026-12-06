@@ -60,16 +60,19 @@ pub struct Asset {
     pub name: String,
     pub url: String,
     pub size: u64,
+    pub sha256: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Release {
     pub tag: String,
+    /// What the release's author wrote about it, in markdown.
+    pub body: String,
     pub assets: Vec<Asset>,
 }
 
 /// A release from GitHub's `releases/latest`. Each asset is read from its download URL, whose
-/// last part is its name, and the size listed ahead of it.
+/// last part is its name, with the size and optional SHA-256 digest listed ahead of it.
 pub fn parse_release(text: &str) -> Option<Release> {
     let tag = json::string(text, "tag_name")?;
     const KEY: &str = "\"browser_download_url\"";
@@ -77,26 +80,39 @@ pub fn parse_release(text: &str) -> Option<Release> {
     let mut rest = text;
     while let Some(at) = rest.find(KEY) {
         let (before, after) = rest.split_at(at);
+        let scope = before.rfind("\"assets\"").map_or(before, |i| &before[i..]);
         let url = json::string(after, "browser_download_url")?;
-        let size = before
+        let size = scope
             .rfind("\"size\"")
-            .and_then(|i| json::number(&before[i..], "size"))
+            .and_then(|i| json::number(&scope[i..], "size"))
             .unwrap_or(0);
+        let sha256 = scope
+            .rfind("\"digest\"")
+            .and_then(|i| json::string(&scope[i..], "digest"))
+            .and_then(|d| {
+                let hex = d.strip_prefix("sha256:")?;
+                (hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+                    .then(|| hex.to_ascii_lowercase())
+            });
         assets.push(Asset {
             name: url.rsplit('/').next()?.to_string(),
             url,
             size,
+            sha256,
         });
         rest = &after[KEY.len()..];
     }
-    Some(Release { tag, assets })
+    let body = json::string(text, "body").unwrap_or_default();
+    Some(Release { tag, body, assets })
 }
 
-/// The checksum `sha256sum` gave `name`.
+/// The checksum `sha256sum` gave `name`, whether listed bare or under a directory prefix
+/// (such as BaseOS's `rgcubexx/baseos-rgcubexx-1.5.4.bosupd`).
 pub fn parse_sums(text: &str, name: &str) -> Option<String> {
     text.lines().find_map(|line| {
-        let (sum, file) = line.split_once(char::is_whitespace)?;
-        if file.trim_start().trim_start_matches('*') == name {
+        let (sum, file) = line.trim().split_once(char::is_whitespace)?;
+        let file = file.trim().trim_start_matches('*');
+        if file == name || file.rsplit(['/', '\\']).next() == Some(name) {
             Some(sum.to_ascii_lowercase())
         } else {
             None
@@ -145,6 +161,8 @@ impl Stage {
 pub struct Track {
     pub current: Option<String>,
     pub stage: Stage,
+    /// The notes of the release found, in markdown, once one is.
+    pub notes: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
@@ -224,10 +242,12 @@ impl Updates {
             unslot: Track {
                 current: installed_version(root),
                 stage: Stage::Unchecked,
+                notes: None,
             },
             baseos: baseos.as_ref().map(|b| Track {
                 current: Some(b.version.clone()),
                 stage: Stage::Unchecked,
+                notes: None,
             }),
             error: None,
         }));
@@ -265,6 +285,7 @@ impl Updates {
 /// What a check found for one part: its latest release's file, and the checksum to hold it to.
 struct Found {
     version: String,
+    notes: String,
     asset: Asset,
     sha256: String,
 }
@@ -312,6 +333,12 @@ fn work(
                             }
                             Ok(_) => Stage::UpToDate,
                             Err(_) => Stage::Unchecked,
+                        };
+                        t.notes = match (&looked, &t.stage) {
+                            (Ok(f), Stage::Available(_) | Stage::Ready(_)) => {
+                                Some(f.notes.clone()).filter(|n| !n.trim().is_empty())
+                            }
+                            _ => None,
                         };
                         v.error = v.error.take().or(error);
                     });
@@ -370,6 +397,12 @@ fn work(
                         }),
                     Part::BaseOs => Ok(()),
                 });
+                // Kept for when this version first starts, which is offline.
+                if fetched.is_ok() && part == Part::Unslot {
+                    if let Err(e) = crate::release_notes::cache(&root, &version, &f.notes) {
+                        eprintln!("slot: updates: release notes: {e}");
+                    }
+                }
                 if let Err(e) = &fetched {
                     eprintln!("slot: updates: {} {version}: {e}", part.name());
                 }
@@ -419,15 +452,21 @@ fn look(
         .find(|a| a.name == name)
         .ok_or_else(|| format!("{tag} has no {name}"))?
         .clone();
-    let sums = release
-        .assets
-        .iter()
-        .find(|a| a.name == SUMS)
-        .ok_or_else(|| format!("{tag} has no checksums"))?;
-    let sha256 = parse_sums(&backend.get(&sums.url)?, &name)
-        .ok_or_else(|| format!("{name} has no checksum"))?;
+    let sha256 = match release.assets.iter().find(|a| a.name == SUMS) {
+        Some(sums) => match backend.get(&sums.url) {
+            Ok(text) => parse_sums(&text, &name)
+                .or_else(|| asset.sha256.clone())
+                .ok_or_else(|| format!("{name} has no checksum"))?,
+            Err(e) => asset.sha256.clone().ok_or(e)?,
+        },
+        None => asset
+            .sha256
+            .clone()
+            .ok_or_else(|| format!("{tag} has no checksums"))?,
+    };
     Ok(Found {
         version: release.tag.clone(),
+        notes: release.body.clone(),
         asset,
         sha256,
     })
@@ -456,6 +495,10 @@ impl SimUpdates {
     pub const UNSLOT: &'static str = "v2.17.0";
     pub const BASEOS: &'static str = "v1.5.0";
     pub const TARGET: &'static str = "rg35xxsp";
+    /// What both pretend releases say about themselves, as GitHub would send it in JSON.
+    pub const NOTES: &'static str = r"## Fixed
+
+- A **pretend** release";
 
     pub fn baseos() -> BaseOs {
         BaseOs {
@@ -467,7 +510,8 @@ impl SimUpdates {
     fn listing(repo: &str, tag: &str, file: &str) -> String {
         let url = |name: &str| format!("https://github.com/{repo}/releases/download/{tag}/{name}");
         format!(
-            r#"{{"tag_name": "{tag}", "assets": [{{"name": "{file}", "size": 4096, "browser_download_url": "{}"}}, {{"name": "{SUMS}", "size": 90, "browser_download_url": "{}"}}]}}"#,
+            r#"{{"tag_name": "{tag}", "body": "{}", "assets": [{{"name": "{file}", "size": 4096, "browser_download_url": "{}"}}, {{"name": "{SUMS}", "size": 90, "browser_download_url": "{}"}}]}}"#,
+            SimUpdates::NOTES,
             url(file),
             url(SUMS)
         )
@@ -632,24 +676,29 @@ mod tests {
     #[test]
     fn a_github_release_reads_into_its_tag_and_files() {
         // Trimmed from a real `releases/latest`, uploader and all.
-        let json = r#"{"url":"https://api.github.com/repos/pvaibhav/BaseOS/releases/1","tag_name":"v1.4.0","name":"v1.4.0","assets":[
-            {"url":"https://api.github.com/repos/pvaibhav/BaseOS/releases/assets/1","id":1,"name":"baseos-rgsp-1.4.0.bosupd","uploader":{"login":"pvaibhav","id":9},"content_type":"application/octet-stream","state":"uploaded","size":187654321,"digest":"sha256:ab","download_count":3,"browser_download_url":"https://github.com/pvaibhav/BaseOS/releases/download/v1.4.0/baseos-rgsp-1.4.0.bosupd"},
-            {"url":"https://api.github.com/repos/pvaibhav/BaseOS/releases/assets/2","id":2,"name":"SHA256SUMS","size":1500,"browser_download_url":"https://github.com/pvaibhav/BaseOS/releases/download/v1.4.0/SHA256SUMS"}
-        ],"body":"Notes with a \"size\": 5 in them"}"#;
-        let r = parse_release(json).unwrap();
-        assert_eq!(r.tag, "v1.4.0");
+        let digest = "723c3b85ec1ded868aab20eec647863ced0dd8c966a1091d748e4bfe6da0ce55";
+        let json = format!(
+            r#"{{"url":"https://api.github.com/repos/pvaibhav/BaseOS/releases/1","tag_name":"v1.5.4","name":"v1.5.4","assets":[
+            {{"url":"https://api.github.com/repos/pvaibhav/BaseOS/releases/assets/1","id":1,"name":"baseos-rgcubexx-1.5.4.bosupd","uploader":{{"login":"pvaibhav","id":9}},"content_type":"application/octet-stream","state":"uploaded","size":62935040,"digest":"sha256:{digest}","download_count":3,"browser_download_url":"https://github.com/pvaibhav/BaseOS/releases/download/v1.5.4/baseos-rgcubexx-1.5.4.bosupd"}},
+            {{"url":"https://api.github.com/repos/pvaibhav/BaseOS/releases/assets/2","id":2,"name":"SHA256SUMS","size":2267,"digest":"sha256:ab","browser_download_url":"https://github.com/pvaibhav/BaseOS/releases/download/v1.5.4/SHA256SUMS"}}
+        ],"body":"Notes with a \"size\": 5 in them"}}"#
+        );
+        let r = parse_release(&json).unwrap();
+        assert_eq!(r.tag, "v1.5.4");
         assert_eq!(
             r.assets,
             [
                 Asset {
-                    name: "baseos-rgsp-1.4.0.bosupd".into(),
-                    url: "https://github.com/pvaibhav/BaseOS/releases/download/v1.4.0/baseos-rgsp-1.4.0.bosupd".into(),
-                    size: 187654321,
+                    name: "baseos-rgcubexx-1.5.4.bosupd".into(),
+                    url: "https://github.com/pvaibhav/BaseOS/releases/download/v1.5.4/baseos-rgcubexx-1.5.4.bosupd".into(),
+                    size: 62935040,
+                    sha256: Some(digest.into()),
                 },
                 Asset {
                     name: "SHA256SUMS".into(),
-                    url: "https://github.com/pvaibhav/BaseOS/releases/download/v1.4.0/SHA256SUMS".into(),
-                    size: 1500,
+                    url: "https://github.com/pvaibhav/BaseOS/releases/download/v1.5.4/SHA256SUMS".into(),
+                    size: 2267,
+                    sha256: None,
                 },
             ]
         );
@@ -657,13 +706,79 @@ mod tests {
 
     #[test]
     fn a_checksum_is_found_by_its_file() {
-        let sums = "AB12  baseos-rgsp-1.4.0.bosupd\ncd34 *MinUI.zip\n";
+        let sums = concat!(
+            "AB12  baseos-rgsp-1.4.0.bosupd\n",
+            "cd34 *MinUI.zip\n",
+            "EF56  rgcubexx/baseos-rgcubexx-1.5.4.bosupd\r\n",
+            "  789a  *./rg35xxsp/baseos-rg35xxsp-1.5.4.bosupd\n",
+            "9999  other-baseos-rgcubexx-1.5.4.bosupd\n",
+        );
         assert_eq!(parse_sums(sums, "MinUI.zip").as_deref(), Some("cd34"));
         assert_eq!(
             parse_sums(sums, "baseos-rgsp-1.4.0.bosupd").as_deref(),
             Some("ab12")
         );
+        assert_eq!(
+            parse_sums(sums, "baseos-rgcubexx-1.5.4.bosupd").as_deref(),
+            Some("ef56")
+        );
+        assert_eq!(
+            parse_sums(sums, "baseos-rg35xxsp-1.5.4.bosupd").as_deref(),
+            Some("789a")
+        );
         assert_eq!(parse_sums(sums, "other"), None);
+    }
+
+    #[test]
+    fn look_handles_prefixed_sums_and_digest_fallback() {
+        struct Mock {
+            listing: String,
+            sums: Option<String>,
+        }
+        impl UpdateBackend for Mock {
+            fn get(&mut self, url: &str) -> Result<String, String> {
+                if url.ends_with(SUMS) {
+                    self.sums.clone().ok_or_else(|| "no sums".into())
+                } else {
+                    Ok(self.listing.clone())
+                }
+            }
+            fn fetch(
+                &mut self,
+                _: &str,
+                _: &str,
+                _: &Path,
+                _: &mut dyn FnMut(u64),
+            ) -> Result<(), String> {
+                Ok(())
+            }
+        }
+
+        let baseos = BaseOs {
+            version: "1.4.0".into(),
+            target: "rgcubexx".into(),
+        };
+        let sha = "723c3b85ec1ded868aab20eec647863ced0dd8c966a1091d748e4bfe6da0ce55";
+        let bosupd = "baseos-rgcubexx-1.5.4.bosupd";
+
+        // Subdirectory-prefixed SHA256SUMS (BaseOS v1.5.2+).
+        let mut m = Mock {
+            listing: SimUpdates::listing(BASEOS_REPO, "v1.5.4", bosupd),
+            sums: Some(format!("{sha}  rgcubexx/{bosupd}\n")),
+        };
+        let found = look(&mut m, Part::BaseOs, Some(&baseos)).unwrap();
+        assert_eq!(found.version, "v1.5.4");
+        assert_eq!(found.sha256, sha);
+
+        // No SHA256SUMS asset at all, falling back to GitHub's asset digest.
+        let mut m = Mock {
+            listing: format!(
+                r#"{{"tag_name":"v1.5.4","assets":[{{"name":"{bosupd}","size":62935040,"digest":"sha256:{sha}","browser_download_url":"https://github.com/pvaibhav/BaseOS/releases/download/v1.5.4/{bosupd}"}}]}}"#
+            ),
+            sums: None,
+        };
+        let found = look(&mut m, Part::BaseOs, Some(&baseos)).unwrap();
+        assert_eq!(found.sha256, sha);
     }
 
     #[test]

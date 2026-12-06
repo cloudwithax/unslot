@@ -33,11 +33,13 @@ pub enum Toast {
     GameMismatch,
     GameRefused,
     LinkDrifted,
+    ScreenshotSaved,
+    ScreenshotFailed,
     Palette(GbPalette),
 }
 
 impl Toast {
-    const FIXED: [Toast; 23] = [
+    const FIXED: [Toast; 25] = [
         Toast::StateSaved,
         Toast::StateLoaded,
         Toast::NeedsGpsp,
@@ -61,6 +63,8 @@ impl Toast {
         Toast::GameMismatch,
         Toast::GameRefused,
         Toast::LinkDrifted,
+        Toast::ScreenshotSaved,
+        Toast::ScreenshotFailed,
     ];
 
     pub fn all() -> Vec<Toast> {
@@ -113,6 +117,8 @@ impl Toast {
             Toast::GameMismatch => "Game does not match",
             Toast::GameRefused => "Core refuses the game",
             Toast::LinkDrifted => "Games drifted apart",
+            Toast::ScreenshotSaved => "Screenshot Saved",
+            Toast::ScreenshotFailed => "Screenshot Failed",
             Toast::Palette(p) => p.label(),
         }
     }
@@ -211,6 +217,27 @@ pub fn line_toast_face(line: &str) -> CartFace {
         &text::coverage(LINE_W, TOAST_H, &layout),
         LINE_W,
         TOAST_H,
+        HUD_INK,
+    )
+}
+
+const FPS_W: u32 = 130;
+const FPS_H: u32 = 20;
+
+/// The FPS counter's line: small, in the toasts' look, to sit in a corner of the game.
+pub fn fps_face(line: &str) -> CartFace {
+    let Some(font) = text::label_font() else {
+        return CartFace {
+            rgba: Vec::new(),
+            w: 0,
+            h: 0,
+        };
+    };
+    let layout = text::fit(font, line, FPS_W as f32, 1, 14.0, 10.0);
+    haloed(
+        &text::coverage(FPS_W, FPS_H, &layout),
+        FPS_W,
+        FPS_H,
         HUD_INK,
     )
 }
