@@ -40,7 +40,8 @@
 - **Hide a game:** hold B on the shelf for a moment to take the highlighted game off every shelf, Recents, Favorites and Search, for a stray BIOS file or the second disc of a set. The list is `Config/hidden.txt`, one path from the root of the card per line (`Games/PSX/Game (Disc 2).cue`; `#` starts a note), so it can be edited by hand. Settings → General → **Show Hidden Games** puts them back on the shelves, and holding B on one then brings it back for good. Game Art, RomM and scraping still see hidden games.
 - **RetroAchievements**, softcore or hardcore, and they keep working offline once a game's set is cached.
 - **Bezels** for every system, with R. Savant's H700 overlay pack built in, and **custom shaders** from RetroArch `.glsl` files.
-- **Apps:** Files, Books, Manuals, Gallery and Music on their own shelf, and PortMaster-style ports in `Ports` on theirs, as discs.
+- **Stick LEDs:** full RGB thumbstick ring controls under Settings → General for Anbernic H700 (RG CubeXX, RG40XX H/V) and TrimUI A133P handhelds, with Rainbow, Cycle, Solid, Breath, Pulse, directional-wave Reactive, and Custom Cycle modes, plus a live visual HSV **Color Picker** and 2–8 stop **Sequence Editor**.
+- **Apps:** Files, Books, Manuals, Gallery and Music (with cached tag indexing, Likes, Playlists including `.m3u`/`.m3u8`, Shuffle/Repeat, Queue, Search and Last.fm-style listening Stats) on their own shelf, and PortMaster-style ports in `Ports` on theirs, as discs.
 - **Cast to a TV** over Wi-Fi, to a Chromecast or Google TV, or to a Miracast TV over Wi-Fi Direct.
 - **Controls:** remap the game's buttons for every game, for one system or for one game, and use the D-pad as the left stick on handhelds without one.
 - **Upload from Phone:** scan a code to send the card any file or folder, a wallpaper or a bezel from a phone or computer on the same Wi-Fi. Sort for Me puts games on their shelves and music, books, pictures and videos where their apps read; or pick any folder on the card.
@@ -54,7 +55,7 @@ Everything slot does is still here: the carts, the shelves, the link cable, the 
 The **Apps** shelf contains Files, Books, Manuals, Gallery and Music, and the **Ports** shelf the
 ports in `Ports`, each a disc with its label from `Labels/PORTS`. Each opens directly from its cart and returns to the shelf with B. Books reads text, EPUBs and PDFs and
 keeps your page; Gallery shows the pictures in `Pictures`, and videos play there with L1 and R1
-skipping ten seconds; Music plays on with its page closed and holds while a game runs. PDF reading
+skipping ten seconds; Music indexes large libraries with cached tags, Likes, custom and `.m3u`/`.m3u8` Playlists, Shuffle/Repeat, live queueing, Search and Last.fm-style Stats, plays on with its page closed, and holds while a game runs. PDF reading
 and video playback use the bundled `System/bin/mutool` and `System/bin/ffmpeg`.
 
 Ports run with unslot closed, which comes back when they end. Ports from
@@ -101,10 +102,12 @@ letters, digits or hyphens, with no hyphen at either end. The name is saved in
 TF1's `baseos.conf`, even if unslot runs from TF2; restart to use it. It does not
 rename the running handheld.
 
-**Settings → General → Boot Logo**, after Theme, chooses unslot, BaseOS's original,
+**Settings → General → Boot Logo** (on BaseOS H700 handhelds; hidden on TrimUI A133P), chooses unslot, BaseOS's original,
 or a picture in `Bootlogos/`. PNG, JPEG and 24-bit BMP pictures are fitted to the panel
 without stretching or enlarging, and installed in the background. Upload from Phone
 also accepts a **Boot logo**, up to 8 MiB, and selects it when it arrives.
+
+**Settings → General → Stick LED** (on handhelds with RGB stick rings: RG CubeXX, RG40XX H/V, and TrimUI A133P) picks between Off, Rainbow, Cycle, Solid, Breath, Pulse, Reactive (smooth directional waves following each thumbstick), and Custom Cycle. Under Solid/Breath/Pulse/Reactive, **Stick LED Color** cycles presets with Left/Right or opens a visual HSV **Color Picker** on A with live ring preview. Under Custom Cycle, **Stick LED Sequence** opens a 2–8 stop sequence editor to add, edit, reorder and remove colors.
 
 **Controls:** remap which of the handheld's buttons presses each of the game's sixteen, under
 Settings → Gameplay → Controls. Maps live in `Config/Remaps`, which an update leaves alone, as
@@ -157,7 +160,7 @@ A ROM or disc whose hash RetroAchievements does not know, often another region's
 to the set of the game of the same title there, in softcore, as another release's memory may not
 line up for every achievement.
 
-**Cheats:** put a game's RetroArch `.cht` file in `Cheats/<Folder>/`, named as the game is (`Cheats/SNES/Chrono Trigger (USA).cht`; a file that differs only in its tags, such as the region, is taken too). A game that has one gets a **Cheats** page under Gameplay in its menu, with each cheat by its description to switch on and off; what is on is kept in `Config/Cheats` and comes back the next time the game starts. unslot gives the core each cheat's code, so a cheat works as the core reads codes (Game Genie, Action Replay, GameShark and the like); a RetroArch memory cheat, which has an address and no code, is skipped. In hardcore achievements there are no cheats; in softcore they are allowed, as in RetroArch. Sort for Me puts a `.cht` in `Cheats`, keeping the folders it was sent in.
+**Cheats:** put a game's RetroArch `.cht` file in `Cheats/<Folder>/`, named as the game is (`Cheats/SNES/Chrono Trigger (USA).cht`; a file that differs only in its tags, such as the region, is taken too). Open **Cheats** directly from the top-level in-game Menu to toggle each cheat on and off (press **X** to turn all active cheats off at once); if no cheat file is present yet, the page shows the exact path for that game. Active cheats are kept in `Config/Cheats` and restored the next time the game starts. unslot gives the core each cheat's code, so a cheat works as the core reads codes (Game Genie, Action Replay, GameShark and the like); a RetroArch memory cheat, which has an address and no code, is skipped. In hardcore achievements there are no cheats; in softcore they are allowed, as in RetroArch. Sort for Me puts a `.cht` in `Cheats`, keeping the folders it was sent in.
 
 **ROM patches:** put an `.ips`, `.bps` or `.ups` file beside a cartridge ROM in `Games/<Folder>/` with the same name as the game, and unslot applies it in memory as the game loads without modifying the ROM. BPS and UPS checksums are verified before starting. Saves and states stay under the ROM's own name.
 
