@@ -65,14 +65,29 @@ mkdir -p "$CACHE"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT HUP INT TERM
 
-# BaseOS's release, checked against its own checksums.
+# BaseOS's release, checked against its own checksums (SHA256SUMS before 1.6.0, or GitHub's
+# release asset sha256 digest from 1.6.0 onwards).
 zip="baseos-$TARGET-$BASEOS_VERSION.img.zip"
-curl -fsSL -o "$CACHE/SHA256SUMS-$BASEOS_VERSION" "$RELEASE/SHA256SUMS"
+sum=""
+if curl -fsSL -o "$CACHE/SHA256SUMS-$BASEOS_VERSION" "$RELEASE/SHA256SUMS" 2> /dev/null; then
+	# Listed bare, or from 1.5.2 under the model's folder, as rg35xxh/baseos-rg35xxh-1.5.4.img.zip.
+	sum="$(awk -v z="$zip" '{ n = split($2, p, "/"); if (p[n] == z || p[n] == "*" z) print $1 }' \
+		"$CACHE/SHA256SUMS-$BASEOS_VERSION")"
+elif command -v gh > /dev/null 2>&1; then
+	sum="$(gh api "repos/pvaibhav/BaseOS/releases/tags/v$BASEOS_VERSION" \
+		--jq ".assets[] | select(.name == \"$zip\") | .digest // empty" | sed 's/^sha256://')"
+else
+	sum="$(curl -fsSL "https://api.github.com/repos/pvaibhav/BaseOS/releases/tags/v$BASEOS_VERSION" |
+		awk -v z="\"$zip\"" '
+			$0 ~ "\"name\"[[:space:]]*:[[:space:]]*" z { found = 1; next }
+			found && /"digest"[[:space:]]*:[[:space:]]*"sha256:/ {
+				sub(/.*"sha256:/, ""); sub(/".*/, ""); print; exit
+			}
+			found && /"name"[[:space:]]*:/ { found = 0 }
+		')"
+fi
+[ -n "$sum" ] || { echo "BaseOS $BASEOS_VERSION has no SHA-256 digest for $zip" >&2; exit 1; }
 [ -f "$CACHE/$zip" ] || curl -fsSL -o "$CACHE/$zip" "$RELEASE/$zip"
-# Listed bare, or from 1.5.2 under the model's folder, as rg35xxh/baseos-rg35xxh-1.5.4.img.zip.
-sum="$(awk -v z="$zip" '{ n = split($2, p, "/"); if (p[n] == z || p[n] == "*" z) print $1 }' \
-	"$CACHE/SHA256SUMS-$BASEOS_VERSION")"
-[ -n "$sum" ] || { echo "BaseOS $BASEOS_VERSION's SHA256SUMS has no $zip" >&2; exit 1; }
 echo "$sum  $CACHE/$zip" | sha256sum -c - > /dev/null
 unzip -q -o "$CACHE/$zip" -d "$work"
 img="$work/$(cd "$work" && ls ./*.img | head -n 1)"
