@@ -102,7 +102,6 @@ fn screen_shows_the_palette_only_when_palettes_are_live() {
             QuickRow::Stretch,
             QuickRow::SaveBackups,
             QuickRow::Disc,
-            QuickRow::Cheats,
             QuickRow::PlayCast
         ]
     );
@@ -116,7 +115,6 @@ fn screen_shows_the_palette_only_when_palettes_are_live() {
             QuickRow::Stretch,
             QuickRow::SaveBackups,
             QuickRow::Disc,
-            QuickRow::Cheats,
             QuickRow::PlayCast
         ]
     );
@@ -355,7 +353,7 @@ fn exit_game_is_not_offered_with_only_one_cart() {
     let mut a = app_playing_in(d.path(), "Emerald");
     a.apply(Action::QuickMenu);
     let mut seen = Vec::new();
-    for _ in 0..4 {
+    for _ in 0..5 {
         seen.push(a.in_game_menu().expect("the menu closed"));
         press(&mut a, Btn::Down);
     }
@@ -364,6 +362,7 @@ fn exit_game_is_not_offered_with_only_one_cart() {
         [
             QuickRow::Resume,
             QuickRow::States,
+            QuickRow::Cheats,
             QuickRow::Settings,
             QuickRow::Resume
         ]

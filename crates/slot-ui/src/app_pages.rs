@@ -8,6 +8,7 @@ mod gallery;
 mod library;
 mod music;
 mod skin;
+pub mod stick_led;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -293,6 +294,35 @@ pub enum Cover {
     File(PathBuf),
 }
 
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
+pub enum MusicRepeat {
+    #[default]
+    Off,
+    All,
+    One,
+}
+
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
+pub enum MusicRowKind {
+    #[default]
+    Song,
+    Artist,
+    Album,
+    Playlist,
+    Action,
+    Stat,
+}
+
+/// Summary strip shown at the top of the Last.fm-like Stats view.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct MusicStatsSummary {
+    pub window: String,
+    pub plays: String,
+    pub time: String,
+    pub artists: String,
+    pub tracks: String,
+}
+
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct MusicPage {
     pub title: String,
@@ -303,23 +333,40 @@ pub struct MusicPage {
     /// Whether a track is in, and whether it is going.
     pub loaded: bool,
     pub paused: bool,
-    /// The heading over the tracks: "Up next", "All songs".
+    pub shuffle: bool,
+    pub repeat: MusicRepeat,
+    /// Whether the currently playing track is liked.
+    pub liked: bool,
+    /// Top-level views across the right pane ("All", "Artists", "Albums", "Liked", "Playlists", "Queue", "Stats").
+    pub tabs: Vec<String>,
+    pub tab: usize,
+    /// Breadcrumb back label when drilled into an artist, album, playlist, or search.
+    pub back: Option<String>,
+    /// The heading over the tracks: "All music", artist/album/playlist name, or "Search: ...".
     pub heading: String,
+    /// Optional Last.fm-style stats summary strip above the list.
+    pub stats_header: Option<MusicStatsSummary>,
     pub tracks: Vec<MusicTrack>,
     /// The one playing among them.
     pub now: Option<usize>,
     pub cursor: usize,
     /// What went wrong, or where to put music for a player with none.
     pub status: String,
+    /// Context menu or playlist picker overlay.
+    pub menu: Option<Menu>,
     pub legends: Vec<Legend>,
 }
 
-/// A song in the music's list.
-#[derive(Clone, PartialEq, Eq, Debug, Default)]
+/// One row in the music player's right-hand list (song, artist, album, playlist, or stat).
+#[derive(Clone, PartialEq, Debug, Default)]
 pub struct MusicTrack {
     pub name: String,
-    /// The folder it is in, as its album; empty for one loose in the music's folder.
+    /// Right-aligned secondary text: album, artist, song count, or play count.
     pub album: String,
+    pub liked: bool,
+    pub kind: MusicRowKind,
+    /// Optional proportional bar (0.0..=1.0) for Last.fm-style stat rows.
+    pub bar: f32,
 }
 
 /// One game's row on the Playtime screen.
@@ -363,6 +410,28 @@ pub struct VideoOsd {
     pub legends: Vec<Legend>,
 }
 
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum StickLedScreen {
+    Picker {
+        heading: String,
+        hue: u16,
+        sat: u8,
+        val: u8,
+        cursor: usize,
+    },
+    Sequence {
+        stops: Vec<[u8; 3]>,
+        cursor: usize,
+    },
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct StickLedPage {
+    pub back: Option<String>,
+    pub screen: StickLedScreen,
+    pub legends: Vec<Legend>,
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub enum AppPage {
     Files(FilesPage),
@@ -372,6 +441,7 @@ pub enum AppPage {
     Reader(ReaderPage),
     Music(MusicPage),
     Playtime(PlaytimePage),
+    StickLed(StickLedPage),
 }
 
 impl AppPage {
@@ -399,6 +469,7 @@ impl AppPage {
             AppPage::Reader(p) => p.draw(&mut s),
             AppPage::Music(p) => p.draw(&mut s),
             AppPage::Playtime(_) => return self.face(),
+            AppPage::StickLed(p) => p.draw(&mut s),
         }
         s.face()
     }

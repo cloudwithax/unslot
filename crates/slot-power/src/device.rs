@@ -5,10 +5,10 @@ use std::io::Write;
 #[cfg(unix)]
 use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::{Battery, Charge, LedState, Platform};
+use crate::{Battery, Charge, LedState, Platform, StickLedConfig, StickLedEffect};
 
 const TOP_STEP: u32 = 9;
 
@@ -105,6 +105,128 @@ enum Led {
     Mono { dir: PathBuf, max: u32 },
 }
 
+enum StickLed {
+    /// Miniloong Pocket1 (RK3566) `awinic1` ring: `rgb_mode` takes `flow` / `off`.
+    Awinic(PathBuf),
+    /// Anbernic H700 RGB stick rings (RG40XX H, RG40XX V, RG CubeXX): MCU power rail on
+    /// `axp2202-battery/mcu_pwr` and binary command frames over `/dev/ttyS5` at 115200 8N1.
+    AnbernicSerial {
+        mcu_pwr: PathBuf,
+        tty: PathBuf,
+        mcu_on: bool,
+    },
+    /// TrimUI A133P RGB rings/bars (Smart Pro, Brick, Brick Pro): `/sys/class/led_anim`.
+    TrimuiAnim(PathBuf),
+}
+
+/// Anbernic H700 models that physically ship with UART-driven RGB analog stick rings.
+fn is_anbernic_stick_led_target(target: Option<&str>) -> bool {
+    matches!(
+        target.map(str::trim),
+        Some("rg40xxh" | "rg40xxv" | "rgcubexx")
+    )
+}
+
+fn baseos_target() -> Option<String> {
+    if let Ok(v) = std::env::var("BASEOS_TARGET") {
+        let v = v.trim();
+        if !v.is_empty() {
+            return Some(v.to_string());
+        }
+    }
+    let text = fs::read_to_string("/etc/baseos-release").ok()?;
+    for line in text.lines() {
+        if let Some(rest) = line.trim().strip_prefix("BASEOS_TARGET=") {
+            let v = rest.trim().trim_matches('"');
+            if !v.is_empty() {
+                return Some(v.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Builds the Anbernic H700 serial RGB command frame with its trailing wrapping 8-bit sum
+/// checksum, as used by muOS / KNULLI:
+/// - `Rainbow` (mode 6) / `Cycle` (mode 5) / `Off`: 6-byte frame `[mode, bri, 1, 1, speed, chk]`
+/// - `Solid` (mode 1) / `Breath` (mode 4 slow) / `Pulse` (mode 2 fast): 51-byte frame
+///   `[mode, bri, 16 × (r, g, b), chk]`
+pub fn anbernic_led_packet(cfg: StickLedConfig) -> Vec<u8> {
+    let mut pkt = match cfg.effect {
+        StickLedEffect::Off => vec![6, 0, 1, 1, 0],
+        StickLedEffect::Rainbow => vec![6, 180, 1, 1, 10],
+        StickLedEffect::Cycle => vec![5, 180, 1, 1, 10],
+        StickLedEffect::Solid
+        | StickLedEffect::Reactive
+        | StickLedEffect::Breath
+        | StickLedEffect::Pulse => {
+            let mode = match cfg.effect {
+                StickLedEffect::Solid | StickLedEffect::Reactive => 1,
+                StickLedEffect::Breath => 4,
+                StickLedEffect::Pulse => 2,
+                _ => 1,
+            };
+            let mut v = Vec::with_capacity(51);
+            v.push(mode);
+            v.push(180);
+            // Anbernic serial mode 1 sends 8 LEDs for the right ring, then 8 for the left ring.
+            if let Some((left, right)) = cfg.rings {
+                for [r, g, b] in right {
+                    v.push(r);
+                    v.push(g);
+                    v.push(b);
+                }
+                for [r, g, b] in left {
+                    v.push(r);
+                    v.push(g);
+                    v.push(b);
+                }
+            } else {
+                let [lr, lg, lb] = cfg.rgb;
+                let [rr, rg, rb] = cfg.right_rgb();
+                for _ in 0..8 {
+                    v.push(rr);
+                    v.push(rg);
+                    v.push(rb);
+                }
+                for _ in 0..8 {
+                    v.push(lr);
+                    v.push(lg);
+                    v.push(lb);
+                }
+            }
+            v
+        }
+    };
+    let chk = pkt.iter().fold(0u8, |acc, &b| acc.wrapping_add(b));
+    pkt.push(chk);
+    pkt
+}
+
+fn probe_stick_led(sysfs: &Path, dev: &Path, target: Option<&str>) -> Option<StickLed> {
+    if let Some(dir) = first_dir(&sysfs.join("class/leds"), |d| {
+        d.join("device/rgb_mode").is_file()
+    }) {
+        return Some(StickLed::Awinic(dir.join("device/rgb_mode")));
+    }
+    if is_anbernic_stick_led_target(target) {
+        let mcu_pwr = sysfs.join("class/power_supply/axp2202-battery/mcu_pwr");
+        let tty = dev.join("ttyS5");
+        if mcu_pwr.is_file() && tty.exists() {
+            return Some(StickLed::AnbernicSerial {
+                mcu_pwr,
+                tty,
+                mcu_on: false,
+            });
+        }
+    }
+    let led_anim = sysfs.join("class/led_anim");
+    if led_anim.join("max_scale").is_file() {
+        return Some(StickLed::TrimuiAnim(led_anim));
+    }
+    None
+}
+
 pub struct DevicePlatform {
     root: PathBuf,
     sysfs: PathBuf,
@@ -118,6 +240,7 @@ pub struct DevicePlatform {
     pad_motor: PadMotor,
     ff_pads: FfPadMotors,
     led: Option<Led>,
+    stick_led: Option<StickLed>,
 }
 
 impl DevicePlatform {
@@ -131,6 +254,11 @@ impl DevicePlatform {
     }
 
     pub fn probe(sysfs: &Path, root: PathBuf) -> Self {
+        let target = baseos_target();
+        DevicePlatform::probe_with(sysfs, Path::new(DEV), target.as_deref(), root)
+    }
+
+    pub fn probe_with(sysfs: &Path, dev: &Path, target: Option<&str>, root: PathBuf) -> Self {
         let class = first_dir(&sysfs.join("class/backlight"), |d| {
             d.join("brightness").is_file()
         });
@@ -145,7 +273,7 @@ impl DevicePlatform {
                 if dbg.join("param").is_file() {
                     Some(Backlight::Dispdbg(dbg))
                 } else if sysfs.join("class/disp/disp").is_dir() {
-                    Some(Backlight::Disp(Path::new(DEV).join("disp")))
+                    Some(Backlight::Disp(dev.join("disp")))
                 } else {
                     None
                 }
@@ -158,8 +286,10 @@ impl DevicePlatform {
             Some(_) => None,
             None => GpioMotor::find(sysfs),
         };
+        let stick_led = probe_stick_led(sysfs, dev, target);
         let led = first_dir(&sysfs.join("class/leds"), |d| {
-            d.join("multi_intensity").is_file() || d.join("brightness").is_file()
+            !d.join("device/rgb_mode").is_file()
+                && (d.join("multi_intensity").is_file() || d.join("brightness").is_file())
         })
         .map(|dir| {
             if dir.join("multi_intensity").is_file() {
@@ -192,6 +322,7 @@ impl DevicePlatform {
                 strength: 0,
             },
             led,
+            stick_led,
         }
     }
 
@@ -908,6 +1039,101 @@ impl Platform for DevicePlatform {
         };
         if let Some(on) = motor_change(strength, motor.running) {
             motor.play(on);
+        }
+    }
+
+    fn has_stick_led(&self) -> bool {
+        self.stick_led.is_some()
+    }
+
+    fn has_stick_led_color(&self) -> bool {
+        matches!(
+            self.stick_led,
+            Some(StickLed::AnbernicSerial { .. } | StickLed::TrimuiAnim(_))
+        )
+    }
+
+    fn set_stick_led(&mut self, cfg: StickLedConfig) {
+        let Some(stick_led) = &mut self.stick_led else {
+            return;
+        };
+        let on = cfg.effect != StickLedEffect::Off;
+        match stick_led {
+            StickLed::Awinic(rgb_mode) => {
+                let mode = if on { "flow\n" } else { "off\n" };
+                if let Err(e) = fs::write(&*rgb_mode, mode) {
+                    eprintln!("slot: stick led {}: {e}", rgb_mode.display());
+                }
+            }
+            StickLed::AnbernicSerial {
+                mcu_pwr,
+                tty,
+                mcu_on,
+            } => {
+                if on {
+                    if !*mcu_on {
+                        if let Err(e) = fs::write(&*mcu_pwr, "1\n") {
+                            eprintln!("slot: stick led {}: {e}", mcu_pwr.display());
+                        }
+                        let _ = Command::new("stty")
+                            .arg("-F")
+                            .arg(&*tty)
+                            .args(["115200", "raw", "-echo"])
+                            .stdin(Stdio::null())
+                            .stdout(Stdio::null())
+                            .stderr(Stdio::null())
+                            .status();
+                        // Small warm-up after powering the RGB MCU so the first frame is not lost.
+                        std::thread::sleep(Duration::from_millis(150));
+                        *mcu_on = true;
+                    }
+                    if let Err(e) = fs::write(&*tty, anbernic_led_packet(cfg)) {
+                        eprintln!("slot: stick led {}: {e}", tty.display());
+                    }
+                } else {
+                    let _ = fs::write(&*tty, anbernic_led_packet(StickLedConfig::OFF));
+                    if let Err(e) = fs::write(&*mcu_pwr, "0\n") {
+                        eprintln!("slot: stick led {}: {e}", mcu_pwr.display());
+                    }
+                    *mcu_on = false;
+                }
+            }
+            StickLed::TrimuiAnim(dir) => {
+                if on {
+                    let [lr, lg, lb] = cfg.rgb;
+                    let [rr, rg, rb] = cfg.right_rgb();
+                    let hex_l = format!("{lr:02X}{lg:02X}{lb:02X} \n");
+                    let hex_r = format!("{rr:02X}{rg:02X}{rb:02X} \n");
+                    let (effect, dur) = match cfg.effect {
+                        StickLedEffect::Solid | StickLedEffect::Reactive => ("4\n", "1000\n"),
+                        StickLedEffect::Breath => ("2\n", "5000\n"),
+                        StickLedEffect::Pulse => ("2\n", "2000\n"),
+                        StickLedEffect::Cycle => ("1\n", "3000\n"),
+                        StickLedEffect::Rainbow => ("1\n", "1500\n"),
+                        StickLedEffect::Off => ("0\n", "1000\n"),
+                    };
+                    let _ = fs::write(dir.join("max_scale"), "40\n");
+                    if hex_l == hex_r && dir.join("effect_rgb_hex_lr").is_file() {
+                        let _ = fs::write(dir.join("effect_rgb_hex_lr"), &hex_l);
+                        let _ = fs::write(dir.join("effect_duration_lr"), dur);
+                        let _ = fs::write(dir.join("effect_cycles_lr"), "-1\n");
+                        let _ = fs::write(dir.join("effect_lr"), effect);
+                    } else {
+                        let _ = fs::write(dir.join("effect_rgb_hex_l"), &hex_l);
+                        let _ = fs::write(dir.join("effect_rgb_hex_r"), &hex_r);
+                        let _ = fs::write(dir.join("effect_duration_l"), dur);
+                        let _ = fs::write(dir.join("effect_duration_r"), dur);
+                        let _ = fs::write(dir.join("effect_cycles_l"), "-1\n");
+                        let _ = fs::write(dir.join("effect_cycles_r"), "-1\n");
+                        let _ = fs::write(dir.join("effect_l"), effect);
+                        let _ = fs::write(dir.join("effect_r"), effect);
+                    }
+                    let _ = fs::write(dir.join("effect_enable"), "1\n");
+                } else {
+                    let _ = fs::write(dir.join("max_scale"), "0\n");
+                    let _ = fs::write(dir.join("effect_enable"), "0\n");
+                }
+            }
         }
     }
 }

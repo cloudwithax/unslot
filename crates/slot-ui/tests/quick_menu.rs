@@ -122,6 +122,9 @@ fn the_rows_run_in_the_order_the_user_chose() {
             "Saturation",
             "Show Hidden Games",
             "Sound on TV",
+            "Stick LED",
+            "Stick LED Color",
+            "Stick LED Sequence",
             "Theme",
             "Wallpaper",
             "Wallpaper Tint",
@@ -216,8 +219,7 @@ fn the_rows_run_in_the_order_the_user_chose() {
             "Run-Ahead",
             "Show FPS",
             "Turbo Buttons",
-            "Controls",
-            "Cheats"
+            "Controls"
         ]
     );
     let opens: Vec<QuickRow> = QuickRow::ALL.into_iter().filter(|r| r.opens()).collect();
@@ -245,6 +247,7 @@ fn the_rows_run_in_the_order_the_user_chose() {
             QuickRow::Cores,
             QuickRow::GameArt,
             QuickRow::Romm,
+            QuickRow::StickLedSequence,
             QuickRow::Power,
             QuickRow::Restart,
             QuickRow::ShutDown,
@@ -308,6 +311,12 @@ fn settings_list_what_left_and_right_change_by_name_then_what_opens() {
         &QuickRow::screen_of(Platform::Gb)[..],
         &QuickRow::screen_of(Platform::PlayStation)[..],
     ] {
+        let page: Vec<_> = page
+            .iter()
+            .copied()
+            // Conditional sub-row anchored directly beneath Stick LED.
+            .filter(|r| *r != QuickRow::StickLedSequence)
+            .collect();
         let flips = page.iter().take_while(|r| !r.opens()).count();
         assert!(page[flips..].iter().all(|r| r.opens()), "{page:?}");
         let names: Vec<_> = page[..flips].iter().map(|r| r.label()).collect();
@@ -323,12 +332,12 @@ fn a_hidden_row_is_stepped_over_and_takes_no_place() {
     assert_eq!(QuickRow::Wallpaper.down(&hidden), QuickRow::DateTime);
     assert_eq!(QuickRow::DateTime.up(&hidden), QuickRow::Wallpaper);
     assert_eq!(QuickRow::BatteryDisplay.up(&hidden), QuickRow::Kiosk);
-    assert_eq!(QuickRow::DateTime.position(&hidden), 13);
+    assert_eq!(QuickRow::DateTime.position(&hidden), 16);
     assert_eq!(QuickRow::Wallpaper.down(&[]), QuickRow::WallpaperTint);
-    assert_eq!(QuickRow::DateTime.position(&[]), 14);
+    assert_eq!(QuickRow::DateTime.position(&[]), 17);
     assert_eq!(
-        slot_ui::quick_row_top(QuickRow::DateTime, &hidden)
-            - slot_ui::quick_row_top(QuickRow::Wallpaper, &hidden),
+        slot_ui::quick_row_top_at(QuickRow::DateTime, QuickRow::DateTime, &hidden)
+            - slot_ui::quick_row_top_at(QuickRow::Wallpaper, QuickRow::DateTime, &hidden),
         slot_ui::QUICK_PITCH
     );
 }
@@ -389,6 +398,25 @@ fn the_values_read_as_the_menu_prints_them() {
             "10 min",
             "30 min",
             "Never",
+            "Rainbow",
+            "Cycle",
+            "Solid",
+            "Breath",
+            "Pulse",
+            "Reactive",
+            "Custom Cycle",
+            "Ice",
+            "White",
+            "Red",
+            "Orange",
+            "Amber",
+            "Green",
+            "Cyan",
+            "Blue",
+            "Purple",
+            "Magenta",
+            "Warm",
+            "Custom",
         ]
     );
     assert_eq!(QuickValue::disc(0), Some(QuickValue::Disc1));
@@ -491,6 +519,7 @@ fn the_in_game_pages_hold_their_rows_in_order() {
             QuickRow::Resume,
             QuickRow::States,
             QuickRow::SaveBackups,
+            QuickRow::Cheats,
             QuickRow::Settings,
             QuickRow::PlayCast,
             QuickRow::ExitGame

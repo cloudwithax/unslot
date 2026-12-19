@@ -30,6 +30,12 @@ pub enum QuickRow {
     MenuSounds,
     /// Whether the menus nudge the rumble motor.
     Haptics,
+    /// Whether the analog stick LED ring is lit (where the handheld has one), and its effect.
+    StickLed,
+    /// Color for Solid / Breath / Pulse / Reactive stick LED effects (Left/Right presets, A opens visual color picker).
+    StickLedColor,
+    /// Opens the Custom Cycle color sequence editor.
+    StickLedSequence,
     /// Whether the sound follows the picture onto a TV.
     TvSound,
     About,
@@ -141,7 +147,7 @@ pub enum QuickRow {
 }
 
 /// The rows that are the same whatever the platform, in index order.
-const GENERIC: [QuickRow; 82] = [
+const GENERIC: [QuickRow; 85] = [
     QuickRow::FastForward,
     QuickRow::FastForwardSound,
     QuickRow::Screen,
@@ -189,6 +195,9 @@ const GENERIC: [QuickRow; 82] = [
     QuickRow::Romm,
     QuickRow::MenuSounds,
     QuickRow::Haptics,
+    QuickRow::StickLed,
+    QuickRow::StickLedColor,
+    QuickRow::StickLedSequence,
     QuickRow::Power,
     QuickRow::Restart,
     QuickRow::ShutDown,
@@ -365,7 +374,7 @@ impl QuickRow {
         QuickRow::Bios,
     ];
 
-    pub const GENERAL: [QuickRow; 17] = [
+    pub const GENERAL: [QuickRow; 20] = [
         QuickRow::BatteryDisplay,
         QuickRow::BootLogo,
         QuickRow::Clock,
@@ -377,6 +386,9 @@ impl QuickRow {
         QuickRow::Saturation,
         QuickRow::ShowHidden,
         QuickRow::TvSound,
+        QuickRow::StickLed,
+        QuickRow::StickLedColor,
+        QuickRow::StickLedSequence,
         QuickRow::Theme,
         QuickRow::Wallpaper,
         QuickRow::WallpaperTint,
@@ -385,7 +397,7 @@ impl QuickRow {
         QuickRow::Kiosk,
     ];
 
-    pub const GAME: [QuickRow; 14] = [
+    pub const GAME: [QuickRow; 13] = [
         QuickRow::EjectSave,
         QuickRow::DpadStick,
         QuickRow::Disc,
@@ -399,13 +411,13 @@ impl QuickRow {
         QuickRow::ShowFps,
         QuickRow::Turbo,
         QuickRow::Controls,
-        QuickRow::Cheats,
     ];
 
-    pub const PLAY: [QuickRow; 6] = [
+    pub const PLAY: [QuickRow; 7] = [
         QuickRow::Resume,
         QuickRow::States,
         QuickRow::SaveBackups,
+        QuickRow::Cheats,
         QuickRow::Settings,
         QuickRow::PlayCast,
         QuickRow::ExitGame,
@@ -500,7 +512,6 @@ impl QuickRow {
                 None => QuickRow::MAIN.to_vec(),
             },
             QuickRow::Disc
-            | QuickRow::Cheats
             | QuickRow::FastForward
             | QuickRow::FastForwardSound
             | QuickRow::Rewind
@@ -520,6 +531,9 @@ impl QuickRow {
             | QuickRow::Clock
             | QuickRow::MenuSounds
             | QuickRow::Haptics
+            | QuickRow::StickLed
+            | QuickRow::StickLedColor
+            | QuickRow::StickLedSequence
             | QuickRow::TvSound
             | QuickRow::Theme
             | QuickRow::BootLogo
@@ -533,6 +547,7 @@ impl QuickRow {
             QuickRow::Resume
             | QuickRow::States
             | QuickRow::SaveBackups
+            | QuickRow::Cheats
             | QuickRow::Settings
             | QuickRow::PlayCast
             | QuickRow::ExitGame => QuickRow::PLAY.to_vec(),
@@ -652,6 +667,9 @@ impl QuickRow {
             QuickRow::Clock => "Clock",
             QuickRow::MenuSounds => "Menu Sounds",
             QuickRow::Haptics => "Haptics",
+            QuickRow::StickLed => "Stick LED",
+            QuickRow::StickLedColor => "Stick LED Color",
+            QuickRow::StickLedSequence => "Stick LED Sequence",
             QuickRow::TvSound => "Sound on TV",
             QuickRow::About => "About",
             QuickRow::Game => "Gameplay",
@@ -731,6 +749,7 @@ impl QuickRow {
                 | QuickRow::Game
                 | QuickRow::General
                 | QuickRow::Kiosk
+                | QuickRow::StickLedSequence
                 | QuickRow::Resume
                 | QuickRow::States
                 | QuickRow::SaveBackups
@@ -829,10 +848,29 @@ pub enum QuickValue {
     Min10,
     Min30,
     Never,
+    Rainbow,
+    Cycle,
+    Solid,
+    Breath,
+    Pulse,
+    Reactive,
+    CustomCycle,
+    Ice,
+    White,
+    Red,
+    Orange,
+    Amber,
+    Green,
+    Cyan,
+    Blue,
+    Purple,
+    Magenta,
+    Warm,
+    Custom,
 }
 
 impl QuickValue {
-    pub const ALL: [QuickValue; 51] = [
+    pub const ALL: [QuickValue; 70] = [
         QuickValue::Speed1_5,
         QuickValue::Speed2,
         QuickValue::Speed3,
@@ -884,6 +922,25 @@ impl QuickValue {
         QuickValue::Min10,
         QuickValue::Min30,
         QuickValue::Never,
+        QuickValue::Rainbow,
+        QuickValue::Cycle,
+        QuickValue::Solid,
+        QuickValue::Breath,
+        QuickValue::Pulse,
+        QuickValue::Reactive,
+        QuickValue::CustomCycle,
+        QuickValue::Ice,
+        QuickValue::White,
+        QuickValue::Red,
+        QuickValue::Orange,
+        QuickValue::Amber,
+        QuickValue::Green,
+        QuickValue::Cyan,
+        QuickValue::Blue,
+        QuickValue::Purple,
+        QuickValue::Magenta,
+        QuickValue::Warm,
+        QuickValue::Custom,
     ];
 
     pub fn index(self) -> usize {
@@ -943,6 +1000,55 @@ impl QuickValue {
             QuickValue::Fit => "Fit",
             QuickValue::FullScreen => "Full Screen",
             QuickValue::Classic => "Classic",
+            QuickValue::Rainbow => "Rainbow",
+            QuickValue::Cycle => "Cycle",
+            QuickValue::Solid => "Solid",
+            QuickValue::Breath => "Breath",
+            QuickValue::Pulse => "Pulse",
+            QuickValue::Reactive => "Reactive",
+            QuickValue::CustomCycle => "Custom Cycle",
+            QuickValue::Ice => "Ice",
+            QuickValue::White => "White",
+            QuickValue::Red => "Red",
+            QuickValue::Orange => "Orange",
+            QuickValue::Amber => "Amber",
+            QuickValue::Green => "Green",
+            QuickValue::Cyan => "Cyan",
+            QuickValue::Blue => "Blue",
+            QuickValue::Purple => "Purple",
+            QuickValue::Magenta => "Magenta",
+            QuickValue::Warm => "Warm",
+            QuickValue::Custom => "Custom",
+        }
+    }
+
+    pub fn stick_led(mode: slot_store::StickLedMode) -> QuickValue {
+        match mode {
+            slot_store::StickLedMode::Off => QuickValue::Off,
+            slot_store::StickLedMode::Rainbow => QuickValue::Rainbow,
+            slot_store::StickLedMode::Cycle => QuickValue::Cycle,
+            slot_store::StickLedMode::Solid => QuickValue::Solid,
+            slot_store::StickLedMode::Breath => QuickValue::Breath,
+            slot_store::StickLedMode::Pulse => QuickValue::Pulse,
+            slot_store::StickLedMode::Reactive => QuickValue::Reactive,
+            slot_store::StickLedMode::CustomCycle => QuickValue::CustomCycle,
+        }
+    }
+
+    pub fn stick_led_color(color: slot_store::StickLedColor) -> QuickValue {
+        match color {
+            slot_store::StickLedColor::Ice => QuickValue::Ice,
+            slot_store::StickLedColor::White => QuickValue::White,
+            slot_store::StickLedColor::Red => QuickValue::Red,
+            slot_store::StickLedColor::Orange => QuickValue::Orange,
+            slot_store::StickLedColor::Amber => QuickValue::Amber,
+            slot_store::StickLedColor::Green => QuickValue::Green,
+            slot_store::StickLedColor::Cyan => QuickValue::Cyan,
+            slot_store::StickLedColor::Blue => QuickValue::Blue,
+            slot_store::StickLedColor::Purple => QuickValue::Purple,
+            slot_store::StickLedColor::Magenta => QuickValue::Magenta,
+            slot_store::StickLedColor::Warm => QuickValue::Warm,
+            slot_store::StickLedColor::Custom(_) => QuickValue::Custom,
         }
     }
 

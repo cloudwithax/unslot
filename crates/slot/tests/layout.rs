@@ -74,6 +74,26 @@ fn the_in_game_menu_takes_its_own_layout_once_it_shows() {
 }
 
 #[test]
+fn in_game_sub_pages_keep_the_native_menu_layout() {
+    let mut a = playing((720, 720));
+    a.apply(Action::QuickMenu);
+    for _ in 0..30 {
+        tick(&mut a);
+    }
+    assert_eq!(a.layout(), Layout::Native);
+    for _ in 0..8 {
+        if a.in_game_menu() == Some(slot_ui::QuickRow::Cheats) {
+            break;
+        }
+        a.apply(Action::GbaDown(slot_input::Btn::Down));
+    }
+    a.apply(Action::GbaDown(slot_input::Btn::A));
+    assert!(a.game_page_open());
+    assert_eq!(a.layout(), Layout::Native);
+    assert_eq!(a.canvas(), Canvas::of(Layout::Native, (720, 720)));
+}
+
+#[test]
 fn the_menu_keeps_its_canvas_until_its_strip_has_slid_away() {
     let mut a = playing(PANEL_4_3);
     a.apply(Action::QuickMenu);

@@ -5,8 +5,20 @@
 # the rest. Before a port runs, launch_frontend.sh puts this folder at /opt/tools/PortMaster and
 # the card's Ports at /roms/ports, where the scripts look, and bash on the PATH.
 
-export controlfolder="/opt/tools/PortMaster"
-export directory="roms"
+if [ -d "/opt/tools/PortMaster" ]; then
+  export controlfolder="/opt/tools/PortMaster"
+else
+  export controlfolder="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+fi
+if [ -n "${UNSLOT_PORT_DIR:-}" ]; then
+  export directory="$UNSLOT_PORT_DIR"
+elif [ -d "/roms/ports" ]; then
+  export directory="roms"
+else
+  mkdir -p /tmp/unslot-roms
+  ln -sfn "${SLOT_ROOT:-/mnt/sdcard}/Ports" /tmp/unslot-roms/ports
+  export directory="tmp/unslot-roms"
+fi
 CUR_TTY=/dev/tty0
 
 # Ports run as root already.

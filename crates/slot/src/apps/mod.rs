@@ -7,6 +7,8 @@ pub mod epub;
 pub mod files;
 pub mod manage;
 pub mod music;
+pub mod music_screen;
+pub mod music_store;
 pub mod ports;
 pub mod reader;
 pub mod video;
@@ -17,14 +19,14 @@ use slot_input::{Action, Btn};
 use slot_store::{Cart, Platform};
 use slot_ui::{
     AppPage, ButtonLegend, Dialog, FileRow, FilesPage, GalleryPage, Legend, LibraryPage, Menu,
-    MenuRow, MusicPage, MusicTrack, ReaderPage, Tile, VideoOsd, ViewerPage, BOOKS_ACCENT,
-    MANUALS_ACCENT,
+    MenuRow, ReaderPage, Tile, VideoOsd, ViewerPage, BOOKS_ACCENT, MANUALS_ACCENT,
 };
 
 use crate::app::PageModel;
 use covers::{Covers, Look};
 use files::{Browser, Entry, Kind};
 use music::{Music, MusicView};
+use music_screen::{MusicOutcome, MusicScreen, MusicTab, MusicTypeKind};
 use reader::{Pages, Reader};
 use video::Video;
 
@@ -82,9 +84,7 @@ pub enum Screen {
         reader: Reader,
         accent: [u8; 3],
     },
-    Music {
-        cursor: usize,
-    },
+    Music(Box<MusicScreen>),
     Video(Video),
 }
 
@@ -118,6 +118,7 @@ enum Overlay {
 enum PendingType {
     Rename(PathBuf),
     NewFolder,
+    Music(MusicTypeKind),
 }
 
 #[derive(Copy, Clone, PartialEq, Eq)]
@@ -228,9 +229,7 @@ impl Apps {
             "Music" => {
                 let _ = std::fs::create_dir_all(root.join(dir));
                 let view = music.as_ref().map(Music::view).unwrap_or_default();
-                Screen::Music {
-                    cursor: view.at.unwrap_or(0),
-                }
+                Screen::Music(Box::new(MusicScreen::open(root, &view, MusicTab::All)))
             }
             _ => Screen::Browser {
                 browser: Browser::new(name, root.join(dir), only),
@@ -258,8 +257,12 @@ impl Apps {
         }
     }
 
-    /// Finishes an active file copy, or backs out of a video once it has played to its end.
-    pub fn tend(&mut self) {
+    /// Finishes an active file copy, polls music library indexing/scrobbles, or backs out of a
+    /// video once it has played to its end.
+    pub fn tend(&mut self, music: Option<&Music>) {
+        if let Some(Screen::Music(screen)) = self.stack.last_mut() {
+            screen.tend(music);
+        }
         if let Some(Overlay::Copying(copy)) = &self.overlay {
             if let Some(result) = copy.ended() {
                 let to = copy.to.clone();
@@ -324,6 +327,11 @@ impl Apps {
                     Err(e) => self.note = Some(e),
                 }
             }
+            PendingType::Music(kind) => {
+                if let Some(Screen::Music(screen)) = self.stack.last_mut() {
+                    screen.typed(kind, text);
+                }
+            }
         }
     }
 
@@ -344,14 +352,6 @@ impl Apps {
             if browser.dir.starts_with(&pics) {
                 browser.reload(None);
             }
-        }
-    }
-
-    /// The music page's tracks: the queue playing, else all of `Music`.
-    fn music_rows(&self, view: &MusicView) -> Vec<PathBuf> {
-        match view.queue.is_empty() {
-            true => music::tracks(&self.root.join(music::DIR)),
-            false => view.queue.clone(),
         }
     }
 
@@ -412,8 +412,10 @@ impl Apps {
                     return Done::Stay;
                 };
                 let (files, at) = browser.siblings(Kind::Audio, &entry.path);
-                music.get_or_insert_with(Music::spawn).play(files, at);
-                Screen::Music { cursor: at }
+                let player = music.get_or_insert_with(|| Music::spawn(root.clone()));
+                player.play(files, at);
+                let view = player.view();
+                Screen::Music(Box::new(MusicScreen::open(&root, &view, MusicTab::Queue)))
             }
             Kind::Video => Screen::Video(Video::open(&root, &entry.path, 0.0, volume)),
             Kind::Script => return self.port(&entry.path),
@@ -572,6 +574,22 @@ impl Apps {
         if self.overlay.is_some() {
             return self.overlay_input(btn);
         }
+        if let Some(Screen::Music(screen)) = self.stack.last_mut() {
+            return match screen.input(btn, music) {
+                MusicOutcome::Stay => Done::Stay,
+                MusicOutcome::Leave => {
+                    self.stack.pop();
+                    match self.stack.is_empty() {
+                        true => Done::Leave,
+                        false => Done::Stay,
+                    }
+                }
+                MusicOutcome::Type { kind, title, text } => {
+                    self.typing = Some(PendingType::Music(kind));
+                    Done::Type { title, text }
+                }
+            };
+        }
         if btn == Btn::B {
             self.note = None;
             if let Some(Screen::Browser { browser, .. }) = self.stack.last_mut() {
@@ -586,11 +604,6 @@ impl Apps {
             };
         }
         let root = self.root.clone();
-        let view = music.as_ref().map(Music::view).unwrap_or_default();
-        let music_rows = match self.stack.last() {
-            Some(Screen::Music { .. }) => self.music_rows(&view),
-            _ => Vec::new(),
-        };
         match self.stack.last_mut() {
             Some(Screen::Browser { browser, style }) => {
                 let style = *style;
@@ -664,38 +677,7 @@ impl Apps {
                     reader.turn(&root, by);
                 }
             }
-            Some(Screen::Music { cursor }) => {
-                let n = music_rows.len().max(1);
-                match btn {
-                    Btn::Up => *cursor = (*cursor + n - 1) % n,
-                    Btn::Down => *cursor = (*cursor + 1) % n,
-                    Btn::A if !music_rows.is_empty() => {
-                        let now = view.playing().map(Path::to_path_buf);
-                        match (music.as_mut(), music_rows.get(*cursor) == now.as_ref()) {
-                            (Some(m), true) => m.toggle(),
-                            _ => music
-                                .get_or_insert_with(Music::spawn)
-                                .play(music_rows.clone(), *cursor),
-                        }
-                    }
-                    Btn::X => {
-                        if let Some(m) = music {
-                            m.toggle();
-                        }
-                    }
-                    Btn::L1 | Btn::R1 => {
-                        if let Some(m) = music {
-                            m.skip(if btn == Btn::L1 { -1 } else { 1 });
-                        }
-                    }
-                    Btn::Y => {
-                        if let Some(m) = music {
-                            m.stop();
-                        }
-                    }
-                    _ => {}
-                }
-            }
+            Some(Screen::Music(_)) => {}
             Some(Screen::Video(v)) => {
                 v.poke_osd();
                 match btn {
@@ -783,58 +765,9 @@ impl Apps {
                     ],
                 })
             }
-            Screen::Music { cursor } => {
+            Screen::Music(screen) => {
                 let view = music.cloned().unwrap_or_default();
-                let tracks = self.music_rows(&view);
-                let playing = view.playing().map(Path::to_path_buf);
-                let now = playing
-                    .as_ref()
-                    .and_then(|p| tracks.iter().position(|t| t == p));
-                let loaded = playing.is_some();
-                let heading = match view.queue.is_empty() {
-                    true => "All music",
-                    false => "Up next",
-                };
-                let status = match (&view.error, tracks.is_empty()) {
-                    (Some(e), _) => e.clone(),
-                    (None, true) => format!("Put music in {}", music::DIR),
-                    (None, false) => String::new(),
-                };
-                let title = if view.title.is_empty() {
-                    playing.as_deref().map(music::name).unwrap_or_default()
-                } else {
-                    view.title.clone()
-                };
-                AppPage::Music(MusicPage {
-                    title,
-                    artist: view.artist,
-                    cover: view.cover,
-                    secs: view.secs,
-                    total: view.total,
-                    loaded,
-                    paused: view.paused,
-                    heading: heading.into(),
-                    tracks: tracks
-                        .iter()
-                        .map(|t| MusicTrack {
-                            name: music::name(t),
-                            album: music::album(&self.root, t),
-                        })
-                        .collect(),
-                    now,
-                    cursor: (*cursor).min(tracks.len().saturating_sub(1)),
-                    status,
-                    legends: vec![
-                        Legend::new(ButtonLegend::L1, "Previous"),
-                        Legend::new(ButtonLegend::R1, "Next"),
-                        Legend::new(ButtonLegend::A, "Play"),
-                        Legend::new(
-                            ButtonLegend::X,
-                            if view.paused { "Resume" } else { "Pause" },
-                        ),
-                        Legend::new(ButtonLegend::Y, "Stop"),
-                    ],
-                })
+                AppPage::Music(screen.page(&view))
             }
             Screen::Video(v) => match &v.error {
                 Some(e) => AppPage::Viewer(ViewerPage {

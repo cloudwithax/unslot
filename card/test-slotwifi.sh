@@ -41,7 +41,7 @@ run() {
 		AGS_NET_SYS="$TMP/net" AGS_RUN="$TMP/run" AGS_CTRL_DIR="$TMP/ctrl" \
 		AGS_WPA_SUPPLICANT="$TMP/bin/wpa_supplicant" AGS_WPA_CLI="$TMP/bin/wpa_cli" \
 		AGS_UDHCPC="$TMP/bin/udhcpc" AGS_IP="$TMP/bin/ip" AGS_RFKILL="$TMP/bin/rfkill" \
-		AGS_WIFI_WAIT_S=1 AGS_WIFI_LINK_WAIT_S=3 \
+		AGS_WIFI_WAIT_S=1 AGS_WIFI_PHY_WAIT_S=1 AGS_WIFI_LINK_WAIT_S=3 \
 		sh "$SCRIPT" "$@"
 }
 
@@ -90,6 +90,17 @@ reset
 run down
 grep -q 'terminate' "$TMP/cli.log" || fail "down left the supplicant running"
 grep -q 'block wifi' "$TMP/rfkill.log" || fail "down left the radio on"
+
+# BaseOS 1.6+ defers loading 8821cs.ko until past first frame, so wlan0 appears asynchronously
+# after slotwifi.sh up has already started.
+reset
+rm -rf "$TMP/net/wlan0"
+( sleep 0.5; mkdir -p "$TMP/net/wlan0" ) &
+run up "$TMP/card/Config/wifi.conf" && rc=0 || rc=$?
+wait
+[ "$rc" = 0 ] || fail "up with deferred wlan0 exited $rc"
+grep -q -- "-i wlan0 -c $TMP/card/Config/wifi.conf" "$TMP/sup.log" || \
+	fail "the supplicant was not started after deferred wlan0 appeared"
 
 run nonsense && rc=0 || rc=$?
 [ "$rc" = 2 ] || fail "an unknown verb exited $rc, want 2"

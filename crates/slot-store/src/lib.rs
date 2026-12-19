@@ -42,11 +42,11 @@ pub use platform::{Header, Platform, Spec};
 pub use ring::{read_state, StateEntry, StateRing, RING_MAX};
 pub use scan::{initial, is_hidden, listing, scan, sort_key, Cart, StoreError};
 pub use slot_state::{
-    bezel_for_scale, bezel_scale, read_slot_state, write_slot_state, Appearance, BatteryDisplay,
-    BezelPick, Blending, Recent, Scale, Screen, Shader, SlotState, SpColour, Stretch,
-    WallpaperPick, WallpaperTint, BLUE_LIGHT_MAX, BRIGHTNESS_MAX, BRIGHTNESS_MIN, CONTRAST_MAX,
-    DIM_MAX, FF_SPEEDS, FF_SPEED_DEFAULT, RECENTS_MAX, RUN_AHEAD_MAX, SATURATION_MAX,
-    UTC_OFFSET_MAX, UTC_OFFSET_MIN, VOLUME_MAX,
+    bezel_for_scale, bezel_scale, default_stick_led_sequence, read_slot_state, write_slot_state,
+    Appearance, BatteryDisplay, BezelPick, Blending, Recent, Scale, Screen, Shader, SlotState,
+    SpColour, StickLedColor, StickLedMode, Stretch, WallpaperPick, WallpaperTint, BLUE_LIGHT_MAX,
+    BRIGHTNESS_MAX, BRIGHTNESS_MIN, CONTRAST_MAX, DIM_MAX, FF_SPEEDS, FF_SPEED_DEFAULT,
+    RECENTS_MAX, RUN_AHEAD_MAX, SATURATION_MAX, UTC_OFFSET_MAX, UTC_OFFSET_MIN, VOLUME_MAX,
 };
 pub use stamp::{
     civil_from_days, days_from_civil, days_in_month, format_stamp, parse_stamp, stamp_now,

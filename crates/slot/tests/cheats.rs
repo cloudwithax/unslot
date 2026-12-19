@@ -136,28 +136,33 @@ fn playing() -> (tempfile::TempDir, App) {
     (d, a)
 }
 
-fn open_gameplay(a: &mut App) -> Vec<QuickRow> {
-    a.apply(Action::QuickMenu);
-    for step in [QuickRow::Settings, QuickRow::PlayGameplay] {
-        for _ in 0..12 {
-            if a.in_game_menu() == Some(step) {
-                break;
-            }
-            press(a, Btn::Down);
-        }
-        press(a, Btn::A);
-    }
-    a.in_game_menu().unwrap().shown(&a.in_game_hidden())
-}
-
 #[test]
-fn the_cheats_row_shows_only_for_a_game_with_cheats_and_never_in_hardcore() {
+fn the_cheats_row_is_in_the_top_menu_and_explains_how_when_empty() {
     let (_d, mut a) = playing();
-    assert!(a.in_game_hidden().contains(&QuickRow::Cheats));
-
-    a.set_cheats(vec![cheat("Lives", "1", false)]);
+    // Always shown in the top-level in-game menu (even with no cheats), unless hardcore.
     assert!(!a.in_game_hidden().contains(&QuickRow::Cheats));
-    assert!(open_gameplay(&mut a).contains(&QuickRow::Cheats));
+    a.apply(Action::QuickMenu);
+    for _ in 0..8 {
+        if a.in_game_menu() == Some(QuickRow::Cheats) {
+            break;
+        }
+        press(&mut a, Btn::Down);
+    }
+    assert_eq!(a.in_game_menu(), Some(QuickRow::Cheats));
+    press(&mut a, Btn::A);
+    assert!(a.game_page_open());
+    match a.page_model() {
+        Some(PageModel::Text(p)) => {
+            assert_eq!(p.title, "Cheats");
+            let joined = p.lines.join("\n");
+            assert!(joined.contains("Cheats/GBA/"), "got: {joined}");
+            assert!(joined.contains(".cht"), "got: {joined}");
+        }
+        other => panic!("expected TextPage instructions, got {other:?}"),
+    }
+    press(&mut a, Btn::B);
+    assert!(!a.game_page_open());
+    assert_eq!(a.in_game_menu(), Some(QuickRow::Cheats));
 
     a.set_hardcore_game(true);
     assert!(a.in_game_hidden().contains(&QuickRow::Cheats));
@@ -169,16 +174,14 @@ fn the_cheats_page_lists_each_and_a_toggle_reaches_the_core_and_the_card() {
     let (_d, mut a) = playing();
     a.set_cheats(vec![cheat("Lives", "1", false), cheat("Money", "2", true)]);
     a.apply(Action::QuickMenu);
-    for step in [QuickRow::Settings, QuickRow::PlayGameplay, QuickRow::Cheats] {
-        for _ in 0..14 {
-            if a.in_game_menu() == Some(step) {
-                break;
-            }
-            press(&mut a, Btn::Down);
+    for _ in 0..8 {
+        if a.in_game_menu() == Some(QuickRow::Cheats) {
+            break;
         }
-        assert_eq!(a.in_game_menu(), Some(step), "never reached {step:?}");
-        press(&mut a, Btn::A);
+        press(&mut a, Btn::Down);
     }
+    assert_eq!(a.in_game_menu(), Some(QuickRow::Cheats));
+    press(&mut a, Btn::A);
     let p = page(&a);
     assert_eq!(p.title, "Cheats");
     assert_eq!(
@@ -199,6 +202,11 @@ fn the_cheats_page_lists_each_and_a_toggle_reaches_the_core_and_the_card() {
     press(&mut a, Btn::Down);
     press(&mut a, Btn::Right);
     assert!(!a.take_cheats_changed().unwrap()[1].enabled);
+
+    // X disables all remaining active cheats at once.
+    press(&mut a, Btn::X);
+    let all_off = a.take_cheats_changed().expect("all off is reported");
+    assert!(all_off.iter().all(|c| !c.enabled));
 
     press(&mut a, Btn::B);
     assert!(!a.game_page_open());

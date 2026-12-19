@@ -620,6 +620,112 @@ fn music_plays_into_the_output_and_keeps_playing_once_the_page_is_closed() {
     until(&mut a, |a| !music_page(a).loaded);
 }
 
+fn pick_music_menu(a: &mut App, prefix: &str) {
+    for _ in 0..20 {
+        let menu = music_page(a).menu.expect("music menu is not open");
+        if menu.rows[menu.cursor].label.starts_with(prefix) {
+            press(a, Btn::A);
+            return;
+        }
+        press(a, Btn::Down);
+    }
+    panic!("never reached music menu row starting with {prefix}");
+}
+
+#[test]
+fn music_likes_playlists_shuffle_repeat_tabs_and_scrobble_stats() {
+    let d = tmp_root_with_carts(&["Emerald", "Fusion"]);
+    std::fs::create_dir_all(d.path().join("Music/Album One")).unwrap();
+    std::fs::create_dir_all(d.path().join("Music/Album Two")).unwrap();
+    tone(&d.path().join("Music/Album One/01 First.wav"));
+    tone(&d.path().join("Music/Album Two/02 Second.wav"));
+
+    let mut a = open_app(d.path(), "Music");
+    // Wait for background tag index to settle.
+    until(&mut a, |a| music_page(a).status.is_empty());
+
+    // 1. Like the first track with Select, then check Liked tab.
+    assert!(!music_page(&a).tracks[0].liked);
+    press(&mut a, Btn::Select);
+    assert!(music_page(&a).tracks[0].liked);
+
+    // Switch right to Artists -> Albums -> Liked.
+    press(&mut a, Btn::Right); // Artists
+    assert_eq!(music_page(&a).tabs[music_page(&a).tab], "Artists");
+    press(&mut a, Btn::Right); // Albums
+    assert_eq!(music_page(&a).tabs[music_page(&a).tab], "Albums");
+    assert_eq!(music_page(&a).tracks.len(), 2);
+    // Drill into Album One and back out.
+    press(&mut a, Btn::A);
+    assert_eq!(music_page(&a).heading, "Album One");
+    assert_eq!(music_page(&a).tracks.len(), 1);
+    press(&mut a, Btn::B);
+    assert_eq!(music_page(&a).tabs[music_page(&a).tab], "Albums");
+
+    press(&mut a, Btn::Right); // Liked
+    assert_eq!(music_page(&a).tabs[music_page(&a).tab], "Liked");
+    assert_eq!(music_page(&a).tracks.len(), 1);
+    assert_eq!(music_page(&a).tracks[0].name, "01 First");
+
+    // 2. Toggle Shuffle and Repeat from Start menu.
+    press(&mut a, Btn::Start);
+    pick_music_menu(&mut a, "Shuffle: Off");
+    assert!(music_page(&a).shuffle);
+
+    press(&mut a, Btn::Start);
+    pick_music_menu(&mut a, "Repeat: Off");
+    assert_eq!(music_page(&a).repeat, slot_ui::MusicRepeat::All);
+
+    // 3. Play the liked 2-second WAV track so it scrobbles (threshold = 1s), then check Stats tab.
+    press(&mut a, Btn::A);
+    until(&mut a, |a| music_page(a).loaded);
+    // Drain audio so playback advances past the 1s scrobble threshold.
+    let ring = slot::audio::Ring::new(4_800);
+    let deadline = Instant::now() + Duration::from_secs(6);
+    while Instant::now() < deadline {
+        let mut out = vec![0i16; 960];
+        ring.fill(&mut out);
+        a.tick_ms(16);
+        a.update(1.0 / 60.0);
+        if d.path().join("Config/music/scrobbles.jsonl").is_file() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        d.path().join("Config/music/scrobbles.jsonl").is_file(),
+        "expected track to scrobble"
+    );
+
+    // Switch to Playlists -> Queue -> Stats.
+    press(&mut a, Btn::Right); // Playlists
+    assert_eq!(music_page(&a).tabs[music_page(&a).tab], "Playlists");
+    press(&mut a, Btn::Right); // Queue
+    assert_eq!(music_page(&a).tabs[music_page(&a).tab], "Queue");
+    press(&mut a, Btn::Right); // Stats
+    assert_eq!(music_page(&a).tabs[music_page(&a).tab], "Stats");
+
+    // Tick once so tend() reloads the new scrobble.
+    until(&mut a, |a| {
+        music_page(a)
+            .stats_header
+            .as_ref()
+            .is_some_and(|s| s.plays == "1")
+    });
+    let stats = music_page(&a).stats_header.unwrap();
+    assert_eq!(stats.plays, "1");
+    assert_eq!(stats.tracks, "1");
+
+    // Drill into Top Tracks (3rd row) and verify the scrobbled song appears.
+    press(&mut a, Btn::Down);
+    press(&mut a, Btn::Down);
+    press(&mut a, Btn::A);
+    assert_eq!(music_page(&a).tracks[0].name, "01 First");
+
+    press(&mut a, Btn::Y);
+    until(&mut a, |a| !music_page(a).loaded);
+}
+
 /// A clip `secs` long in the card's Pictures, made by the ffmpeg here, if there is one.
 fn clip(root: &Path, secs: &str) -> bool {
     let clips = root.join("Pictures");

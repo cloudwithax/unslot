@@ -207,6 +207,22 @@ setup
 launch
 [ ! -e "$TMP/fs/root" ] || fail "a firmware without /data/dropbear was given /root/.ssh"
 
+# On a read-only rootfs (BaseOS 1.6+), PortMaster ports still get XDG_DATA_HOME, a writable HOME,
+# and UNSLOT_PORT_DIR pointing through /tmp/unslot-roms/ports to the card's Ports.
+setup
+mkdir -p "$TMP/card/Ports/game" "$TMP/card/System/PortMaster" "$TMP/fs/root"
+chmod 555 "$TMP/fs/root" "$TMP/fs"
+printf '#!/bin/sh\nprintf "%%s\\n%%s\\n%%s\\n" "$XDG_DATA_HOME" "$UNSLOT_PORT_DIR" "$HOME" > game/env\n' > "$TMP/card/Ports/RO.sh"
+printf '%s' "$TMP/card/Ports/RO.sh" > "$TMP/card/.unslot-port"
+(HOME="$TMP/fs/root" launch)
+chmod 755 "$TMP/fs" "$TMP/fs/root"
+[ "$(sed -n '1p' "$TMP/card/Ports/game/env")" = "$TMP/card/System" ] ||
+	fail "XDG_DATA_HOME was not set to System on a read-only rootfs"
+[ "$(sed -n '2p' "$TMP/card/Ports/game/env")" = "tmp/unslot-roms" ] ||
+	fail "UNSLOT_PORT_DIR did not fall back to tmp/unslot-roms on a read-only rootfs"
+[ "$(sed -n '3p' "$TMP/card/Ports/game/env")" = "/tmp/unslot-home" ] ||
+	fail "HOME did not fall back to /tmp/unslot-home on a read-only /root"
+
 # Cores that name desktop GL are refused by the loader on a firmware without it, so slot gets the
 # card's shim on its loader path, first, with what was there after it; a port does not.
 setup

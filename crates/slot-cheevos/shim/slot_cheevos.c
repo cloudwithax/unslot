@@ -250,6 +250,9 @@ slot_cheevos* slot_cheevos_new(void* host, slot_http_fn http, slot_event_fn even
   rc_client_set_event_handler(s->client, event_handler);
   /* Softcore until the host asks for hardcore, before the game loads. */
   rc_client_set_hardcore_enabled(s->client, 0);
+  /* Defer address validation to frame/idle on the emulator thread so core memory is mapped
+   * first and s->regions is never read from an HTTP worker thread. */
+  rc_client_set_allow_background_memory_reads(s->client, 0);
   return s;
 }
 

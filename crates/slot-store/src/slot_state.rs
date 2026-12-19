@@ -198,6 +198,200 @@ impl WallpaperTint {
 }
 
 /// What the battery in the corners shows: its icon, its percentage, or both.
+/// Analog stick / RGB ring lighting effect.
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
+pub enum StickLedMode {
+    Off,
+    #[default]
+    Rainbow,
+    Cycle,
+    Solid,
+    Breath,
+    Pulse,
+    Reactive,
+    CustomCycle,
+}
+
+impl StickLedMode {
+    pub const ALL: [StickLedMode; 8] = [
+        StickLedMode::Off,
+        StickLedMode::Rainbow,
+        StickLedMode::Cycle,
+        StickLedMode::Solid,
+        StickLedMode::Breath,
+        StickLedMode::Pulse,
+        StickLedMode::Reactive,
+        StickLedMode::CustomCycle,
+    ];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            StickLedMode::Off => "off",
+            StickLedMode::Rainbow => "rainbow",
+            StickLedMode::Cycle => "cycle",
+            StickLedMode::Solid => "solid",
+            StickLedMode::Breath => "breath",
+            StickLedMode::Pulse => "pulse",
+            StickLedMode::Reactive => "reactive",
+            StickLedMode::CustomCycle => "custom_cycle",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<StickLedMode> {
+        match value.trim() {
+            "0" | "off" => Some(StickLedMode::Off),
+            "1" | "rainbow" => Some(StickLedMode::Rainbow),
+            "cycle" => Some(StickLedMode::Cycle),
+            "solid" => Some(StickLedMode::Solid),
+            "breath" => Some(StickLedMode::Breath),
+            "pulse" => Some(StickLedMode::Pulse),
+            "reactive" => Some(StickLedMode::Reactive),
+            "custom_cycle" => Some(StickLedMode::CustomCycle),
+            _ => None,
+        }
+    }
+
+    pub fn uses_color(self) -> bool {
+        matches!(
+            self,
+            StickLedMode::Solid
+                | StickLedMode::Breath
+                | StickLedMode::Pulse
+                | StickLedMode::Reactive
+        )
+    }
+
+    pub fn step(self, right: bool) -> StickLedMode {
+        let n = Self::ALL.len();
+        let at = Self::ALL.iter().position(|m| *m == self).unwrap_or(0);
+        let next = if right { at + 1 } else { at + n - 1 };
+        Self::ALL[next % n]
+    }
+}
+
+/// Color for Solid / Breath / Pulse stick LED modes: curated presets or any custom `#RRGGBB`.
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
+pub enum StickLedColor {
+    #[default]
+    Ice,
+    White,
+    Red,
+    Orange,
+    Amber,
+    Green,
+    Cyan,
+    Blue,
+    Purple,
+    Magenta,
+    Warm,
+    Custom([u8; 3]),
+}
+
+impl StickLedColor {
+    pub const PRESETS: [StickLedColor; 11] = [
+        StickLedColor::Ice,
+        StickLedColor::White,
+        StickLedColor::Red,
+        StickLedColor::Orange,
+        StickLedColor::Amber,
+        StickLedColor::Green,
+        StickLedColor::Cyan,
+        StickLedColor::Blue,
+        StickLedColor::Purple,
+        StickLedColor::Magenta,
+        StickLedColor::Warm,
+    ];
+
+    pub fn rgb(self) -> [u8; 3] {
+        match self {
+            StickLedColor::Ice => [0xb4, 0xd2, 0xff],
+            StickLedColor::White => [0xff, 0xff, 0xff],
+            StickLedColor::Red => [0xff, 0x28, 0x28],
+            StickLedColor::Orange => [0xff, 0x78, 0x14],
+            StickLedColor::Amber => [0xff, 0xb8, 0x1c],
+            StickLedColor::Green => [0x22, 0xe0, 0x55],
+            StickLedColor::Cyan => [0x00, 0xe5, 0xff],
+            StickLedColor::Blue => [0x28, 0x78, 0xff],
+            StickLedColor::Purple => [0x9b, 0x3c, 0xff],
+            StickLedColor::Magenta => [0xff, 0x2e, 0xa6],
+            StickLedColor::Warm => [0xff, 0xd2, 0x96],
+            StickLedColor::Custom(rgb) => rgb,
+        }
+    }
+
+    pub fn hex(self) -> String {
+        let [r, g, b] = self.rgb();
+        format!("{r:02X}{g:02X}{b:02X}")
+    }
+
+    pub fn key(self) -> String {
+        match self {
+            StickLedColor::Ice => "ice".into(),
+            StickLedColor::White => "white".into(),
+            StickLedColor::Red => "red".into(),
+            StickLedColor::Orange => "orange".into(),
+            StickLedColor::Amber => "amber".into(),
+            StickLedColor::Green => "green".into(),
+            StickLedColor::Cyan => "cyan".into(),
+            StickLedColor::Blue => "blue".into(),
+            StickLedColor::Purple => "purple".into(),
+            StickLedColor::Magenta => "magenta".into(),
+            StickLedColor::Warm => "warm".into(),
+            StickLedColor::Custom([r, g, b]) => format!("#{r:02X}{g:02X}{b:02X}"),
+        }
+    }
+
+    pub fn parse_hex(s: &str) -> Option<[u8; 3]> {
+        let hex = s.trim().strip_prefix('#').unwrap_or(s.trim());
+        if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+        let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+        let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+        Some([r, g, b])
+    }
+
+    pub fn parse(value: &str) -> Option<StickLedColor> {
+        let v = value.trim();
+        if let Some(hit) = Self::PRESETS
+            .into_iter()
+            .find(|c| c.key().eq_ignore_ascii_case(v))
+        {
+            return Some(hit);
+        }
+        Self::parse_hex(v).map(StickLedColor::Custom)
+    }
+
+    pub fn step(self, right: bool) -> StickLedColor {
+        let n = Self::PRESETS.len();
+        let at = Self::PRESETS.iter().position(|c| *c == self);
+        match at {
+            Some(i) => {
+                let next = if right { i + 1 } else { i + n - 1 };
+                Self::PRESETS[next % n]
+            }
+            None => {
+                if right {
+                    Self::PRESETS[0]
+                } else {
+                    Self::PRESETS[n - 1]
+                }
+            }
+        }
+    }
+}
+
+/// Default color stops for `StickLedMode::CustomCycle`.
+pub fn default_stick_led_sequence() -> Vec<[u8; 3]> {
+    vec![
+        StickLedColor::Cyan.rgb(),
+        StickLedColor::Purple.rgb(),
+        StickLedColor::Magenta.rgb(),
+        StickLedColor::Amber.rgb(),
+    ]
+}
+
 #[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
 pub enum BatteryDisplay {
     #[default]
@@ -494,6 +688,10 @@ pub struct SlotState {
     pub menu_sounds: bool,
     /// Whether the menus nudge the rumble motor, apart from a game's own rumble.
     pub haptics: bool,
+    pub stick_led: StickLedMode,
+    pub stick_led_color: StickLedColor,
+    /// Color stops for `StickLedMode::CustomCycle` (2..=8 RGB stops).
+    pub stick_led_sequence: Vec<[u8; 3]>,
     /// Whether the sound goes to the TV with the picture, or stays on the speaker or headphones.
     pub tv_sound: bool,
     /// Whether the left stick presses the d-pad, on a handheld that has one.
@@ -719,6 +917,9 @@ impl Default for SlotState {
             clock_12h: false,
             menu_sounds: true,
             haptics: true,
+            stick_led: StickLedMode::Rainbow,
+            stick_led_color: StickLedColor::Ice,
+            stick_led_sequence: default_stick_led_sequence(),
             tv_sound: true,
             left_stick_dpad: true,
             show_titles: false,
@@ -848,6 +1049,16 @@ pub fn write_slot_state(root: &Path, s: &SlotState) -> std::io::Result<()> {
     text.push_str(&format!("clock_12h={}\n", s.clock_12h as u8));
     text.push_str(&format!("menu_sounds={}\n", s.menu_sounds as u8));
     text.push_str(&format!("haptics={}\n", s.haptics as u8));
+    text.push_str(&format!("stick_led={}\n", s.stick_led.key()));
+    text.push_str(&format!("stick_led_color={}\n", s.stick_led_color.key()));
+    if !s.stick_led_sequence.is_empty() {
+        let seq: Vec<String> = s
+            .stick_led_sequence
+            .iter()
+            .map(|[r, g, b]| format!("{r:02X}{g:02X}{b:02X}"))
+            .collect();
+        text.push_str(&format!("stick_led_sequence={}\n", seq.join(",")));
+    }
     text.push_str(&format!("dpad_stick={}\n", s.dpad_stick as u8));
     text.push_str(&format!("show_fps={}\n", s.show_fps as u8));
     text.push_str(&format!("auto_cores={}\n", s.auto_cores as u8));
@@ -925,6 +1136,9 @@ fn parse(text: &str) -> Option<SlotState> {
     let mut clock_12h = None;
     let mut menu_sounds = None;
     let mut haptics = None;
+    let mut stick_led = None;
+    let mut stick_led_color = None;
+    let mut stick_led_sequence = None;
     let mut dpad_stick = None;
     let mut show_fps = None;
     let mut auto_cores = None;
@@ -1018,6 +1232,18 @@ fn parse(text: &str) -> Option<SlotState> {
             "clock_12h" => clock_12h = flag(value),
             "menu_sounds" => menu_sounds = flag(value),
             "haptics" => haptics = flag(value),
+            "stick_led" => stick_led = StickLedMode::parse(value),
+            "stick_led_color" => stick_led_color = StickLedColor::parse(value),
+            "stick_led_sequence" => {
+                let stops: Vec<[u8; 3]> = value
+                    .split(',')
+                    .filter_map(StickLedColor::parse_hex)
+                    .take(8)
+                    .collect();
+                if stops.len() >= 2 {
+                    stick_led_sequence = Some(stops);
+                }
+            }
             "dpad_stick" => dpad_stick = flag(value),
             "show_fps" => show_fps = flag(value),
             "auto_cores" => auto_cores = flag(value),
@@ -1103,6 +1329,9 @@ fn parse(text: &str) -> Option<SlotState> {
         clock_12h: clock_12h.unwrap_or(fallback.clock_12h),
         menu_sounds: menu_sounds.unwrap_or(fallback.menu_sounds),
         haptics: haptics.unwrap_or(fallback.haptics),
+        stick_led: stick_led.unwrap_or(fallback.stick_led),
+        stick_led_color: stick_led_color.unwrap_or(fallback.stick_led_color),
+        stick_led_sequence: stick_led_sequence.unwrap_or(fallback.stick_led_sequence),
         tv_sound: tv_sound.unwrap_or(fallback.tv_sound),
         left_stick_dpad: left_stick_dpad.unwrap_or(fallback.left_stick_dpad),
         dim: dim.unwrap_or(fallback.dim),

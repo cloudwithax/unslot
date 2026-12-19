@@ -410,7 +410,6 @@ impl Local {
         if !self.mapped {
             if self.until_map > 0 {
                 self.until_map -= 1;
-                self.cheevos.idle();
                 return;
             }
             self.until_map = MAP_EVERY;
@@ -423,7 +422,6 @@ impl Local {
                     })
             };
             if bytes == 0 {
-                self.cheevos.idle();
                 return;
             }
             eprintln!("slot: cheevos: {bytes} bytes of the game's memory mapped");
@@ -433,7 +431,11 @@ impl Local {
     }
 
     fn idle(&self) {
-        self.cheevos.idle();
+        // Do not run rc_client_idle before memory is mapped: it dispatches queued game
+        // activation and address validation, which would disable every achievement.
+        if self.mapped {
+            self.cheevos.idle();
+        }
     }
 
     fn reset(&self) {
@@ -670,5 +672,107 @@ mod tests {
         ];
         assert_eq!(decode(&encode_notices(&notices)), notices);
         assert_eq!(decode(&[]), vec![]);
+    }
+
+    #[test]
+    fn tracker_does_not_activate_before_core_memory_is_mapped() {
+        use std::sync::Mutex;
+        use std::time::{Duration, Instant};
+
+        #[derive(Default)]
+        struct FakeHttp {
+            seen: Mutex<Vec<String>>,
+        }
+        impl Http for FakeHttp {
+            fn send(&self, request: &HttpRequest) -> Result<(u16, Vec<u8>), String> {
+                let post = request.post.clone().unwrap_or_default();
+                self.seen.lock().unwrap().push(post.clone());
+                let r = post
+                    .split('&')
+                    .find_map(|kv| kv.strip_prefix("r="))
+                    .unwrap_or("");
+                let body = match r {
+                    "login2" => {
+                        r#"{"Success":true,"User":"Benni","Token":"t0k3n","Score":10,"SoftcoreScore":2,"Messages":0,"Permissions":1,"AccountType":"Registered"}"#
+                    }
+                    "achievementsets" => {
+                        r#"{"Success":true,"GameId":100,"Title":"Test","ConsoleId":7,"ImageIconUrl":"","RichPresenceGameId":100,"RichPresencePatch":"","Sets":[{"AchievementSetId":1,"GameId":100,"Title":"Test","Type":"core","ImageIconUrl":"","Achievements":[{"ID":5001,"Title":"First","Description":"Run one frame","Flags":3,"Points":5,"MemAddr":"0xH0000=1","Author":"me","BadgeName":"00001","Created":1700000000,"Modified":1700000000}],"Leaderboards":[]}]}"#
+                    }
+                    "startsession" => {
+                        r#"{"Success":true,"Unlocks":[],"HardcoreUnlocks":[],"ServerNow":1700000000}"#
+                    }
+                    _ => r#"{"Success":true}"#,
+                };
+                Ok((200, body.as_bytes().to_vec()))
+            }
+        }
+
+        let http = Arc::new(FakeHttp::default());
+        let d = tempfile::tempdir().unwrap();
+        let rom = d.path().join("game.nes");
+        std::fs::write(&rom, vec![0u8; 1024]).unwrap();
+
+        let mut local = Local::start(
+            Start {
+                account: Account {
+                    user: "Benni".into(),
+                    token: "t0k3n".into(),
+                },
+                console: Console::NES,
+                http: http.clone(),
+                hardcore: false,
+            },
+            &rom,
+        )
+        .unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !http
+            .seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|p| p.starts_with("r=startsession"))
+        {
+            assert!(Instant::now() < deadline, "startsession never requested");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+
+        // Idle while unmapped must not activate the game and disable achievements.
+        local.idle();
+        assert!(
+            !local
+                .cheevos
+                .take()
+                .iter()
+                .any(|n| matches!(n, Notice::GameLoaded(_))),
+            "game activated before memory was mapped"
+        );
+
+        let mut core = slot_retro::MockCore::new();
+        // Frame 0: maps memory and activates the game (ram[0] == 0).
+        local.frame(&mut core);
+        assert!(
+            local
+                .cheevos
+                .take()
+                .iter()
+                .any(|n| matches!(n, Notice::GameLoaded(Ok(_)))),
+            "expected GameLoaded after memory was mapped"
+        );
+        // Frame with ram[0] == 0 transitions the achievement from WAITING to ACTIVE.
+        local.frame(&mut core);
+        // Stepping MockCore writes frame=1 into ram[0], triggering 0xH0000=1.
+        core.run_frame(slot_retro::ButtonMask::default());
+        local.frame(&mut core);
+        assert!(
+            local
+                .cheevos
+                .take()
+                .iter()
+                .any(|n| matches!(n, Notice::Unlocked { title, .. } if title == "First")),
+            "expected achievement to unlock"
+        );
     }
 }

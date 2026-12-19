@@ -442,6 +442,8 @@ pub enum Phase {
         page: RetroshelfPage,
         note: Option<String>,
     },
+    /// Visual Stick LED Color Picker and Custom Cycle Sequence Editor.
+    StickLed(StickLedEdit),
     /// Typing for the network or services page, which it goes back to at `cursor`.
     Keyboard {
         keys: Keyboard,
@@ -478,6 +480,23 @@ pub enum RetroshelfPage {
     Main { cursor: usize },
     /// The QR code and user code to approve at `retroshelf.org/link`.
     SignIn,
+}
+
+/// State of the visual Stick LED Color Picker or Custom Cycle Sequence Editor.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum StickLedEdit {
+    ColorPicker {
+        hue: u16,
+        sat: u8,
+        val: u8,
+        cursor: usize,
+        /// `None` = editing `state.stick_led_color`; `Some(i)` = editing stop `i` of `stick_led_sequence`.
+        stop: Option<usize>,
+        original: [u8; 3],
+    },
+    Sequence {
+        cursor: usize,
+    },
 }
 
 /// What the keyboard is being typed for.
@@ -631,6 +650,9 @@ pub struct App {
     playing_since: Option<Millis>,
     /// Whether this handheld has a left stick to steer the d-pad with.
     left_stick: bool,
+    reactive_led: ReactiveLed,
+    custom_cycle_sent: Option<[u8; 3]>,
+    custom_cycle_ms: Millis,
     shelves: Vec<(Rack, Shelf)>,
     shelf_at: usize,
     orphaned: Vec<TexId>,
@@ -1253,6 +1275,9 @@ impl App {
             marked: false,
             playing_since: None,
             left_stick: false,
+            reactive_led: ReactiveLed::default(),
+            custom_cycle_sent: None,
+            custom_cycle_ms: 0,
         }
     }
 
@@ -1493,6 +1518,9 @@ impl App {
     fn repeats(&self, btn: Btn) -> bool {
         let vertical = matches!(btn, Btn::Up | Btn::Down);
         let direction = vertical || matches!(btn, Btn::Left | Btn::Right);
+        if self.cheats_page.is_some() {
+            return vertical;
+        }
         if self.game_menu.is_some() {
             return false;
         }
@@ -1518,7 +1546,7 @@ impl App {
             | Phase::Cores { .. }
             | Phase::Search { .. }
             | Phase::Kiosk { .. } => vertical,
-            Phase::Info { .. } => direction,
+            Phase::Info { .. } | Phase::StickLed(_) => direction,
             Phase::Trophies(ref t) => {
                 if t.picker.is_some() {
                     vertical
@@ -1947,8 +1975,8 @@ impl App {
         if self.disks.0 < 2 {
             hidden.push(QuickRow::Disc);
         }
-        // A game with no cheat file has nothing to switch, and hardcore allows none.
-        if self.cheats.is_empty() || self.hardcore() {
+        // Hardcore achievements disallow cheats, and native Ports/Apps have no libretro core.
+        if self.hardcore() || platform.spec().native {
             hidden.push(QuickRow::Cheats);
         }
         if !self.state.wifi {
@@ -2050,6 +2078,10 @@ impl App {
             QuickRow::RunAhead => QuickValue::frames(self.state.runahead),
             QuickRow::MenuSounds => Some(QuickValue::flag(self.state.menu_sounds)),
             QuickRow::Haptics => Some(QuickValue::flag(self.state.haptics)),
+            QuickRow::StickLed => Some(QuickValue::stick_led(self.state.stick_led)),
+            QuickRow::StickLedColor => {
+                Some(QuickValue::stick_led_color(self.state.stick_led_color))
+            }
             QuickRow::TvSound => Some(QuickValue::flag(self.state.tv_sound)),
             QuickRow::Clock => Some(match self.state.clock_12h {
                 true => QuickValue::Hours12,
@@ -2128,6 +2160,7 @@ impl App {
             | QuickRow::Power
             | QuickRow::Restart
             | QuickRow::ShutDown
+            | QuickRow::StickLedSequence
             | QuickRow::Reload => None,
         }
     }
@@ -2652,6 +2685,10 @@ impl App {
         );
         // A disc is only swapped from inside a game.
         let mut hidden = vec![QuickRow::Disc, QuickRow::Cheats];
+        // TrimUI's A133P handhelds boot through stock firmware, so the BaseOS boot logo does not apply.
+        if crate::pak::CHIP == "a133p" {
+            hidden.push(QuickRow::BootLogo);
+        }
         if self.zone.is_none() {
             hidden.push(QuickRow::TimeZone);
         }
@@ -2668,6 +2705,19 @@ impl App {
         }
         if !self.left_stick {
             hidden.push(QuickRow::LeftStick);
+        }
+        if !self.power.as_ref().is_some_and(Power::has_stick_led) {
+            hidden.push(QuickRow::StickLed);
+        }
+        if !self.power.as_ref().is_some_and(Power::has_stick_led_color)
+            || !self.state.stick_led.uses_color()
+        {
+            hidden.push(QuickRow::StickLedColor);
+        }
+        if !self.power.as_ref().is_some_and(Power::has_stick_led_color)
+            || self.state.stick_led != slot_store::StickLedMode::CustomCycle
+        {
+            hidden.push(QuickRow::StickLedSequence);
         }
         if !self.external_display {
             hidden.push(QuickRow::TvSound);
@@ -3695,8 +3745,379 @@ impl App {
         self.sfx.take()
     }
 
+    fn stick_led_config(&self) -> slot_power::StickLedConfig {
+        let effect = match self.state.stick_led {
+            slot_store::StickLedMode::Off => slot_power::StickLedEffect::Off,
+            slot_store::StickLedMode::Rainbow => slot_power::StickLedEffect::Rainbow,
+            slot_store::StickLedMode::Cycle => slot_power::StickLedEffect::Cycle,
+            slot_store::StickLedMode::Solid => slot_power::StickLedEffect::Solid,
+            slot_store::StickLedMode::Breath => slot_power::StickLedEffect::Breath,
+            slot_store::StickLedMode::Pulse => slot_power::StickLedEffect::Pulse,
+            slot_store::StickLedMode::Reactive => slot_power::StickLedEffect::Reactive,
+            slot_store::StickLedMode::CustomCycle => slot_power::StickLedEffect::Solid,
+        };
+        let base = if self.state.stick_led == slot_store::StickLedMode::CustomCycle {
+            self.state
+                .stick_led_sequence
+                .first()
+                .copied()
+                .unwrap_or_else(|| self.state.stick_led_color.rgb())
+        } else {
+            self.state.stick_led_color.rgb()
+        };
+        let rgb = if self.state.stick_led == slot_store::StickLedMode::Reactive {
+            dim_rgb(base, 0.6)
+        } else {
+            base
+        };
+        slot_power::StickLedConfig {
+            effect,
+            rgb,
+            rgb_right: None,
+            rings: None,
+        }
+    }
+
+    /// Updates reactive directional-wave stick LEDs from live analog axes (`[lx, ly, rx, ry]`),
+    /// smoothed and rate-limited (<= 12.5 Hz with a channel deadband) so serial/sysfs is never spammed.
+    pub fn update_reactive_stick_led(&mut self, sticks: [i16; 4]) {
+        if self.state.stick_led != slot_store::StickLedMode::Reactive {
+            return;
+        }
+        if !self.power.as_ref().is_some_and(Power::has_stick_led_color) {
+            return;
+        }
+        let now = self.now();
+        let rest = dim_rgb(self.state.stick_led_color.rgb(), 0.55);
+        if let Some((left, right, peak_l, peak_r)) = self.reactive_led.step(sticks, rest, now) {
+            if let Some(power) = &mut self.power {
+                power.set_stick_led(slot_power::StickLedConfig {
+                    effect: slot_power::StickLedEffect::Reactive,
+                    rgb: peak_l,
+                    rgb_right: Some(peak_r),
+                    rings: Some((left, right)),
+                });
+            }
+        }
+    }
+
+    /// Previews a single solid RGB color on the hardware stick LEDs immediately.
+    fn preview_stick_led_rgb(&mut self, rgb: [u8; 3]) {
+        if let Some(power) = &mut self.power {
+            power.set_stick_led(slot_power::StickLedConfig {
+                effect: slot_power::StickLedEffect::Solid,
+                rgb,
+                rgb_right: None,
+                rings: None,
+            });
+        }
+    }
+
+    /// Smoothly crossfades through `state.stick_led_sequence` when `CustomCycle` is active,
+    /// rate-limited to <= 10 Hz with a channel deadband so serial is never spammed.
+    fn tend_stick_led_cycle(&mut self) {
+        if self.state.stick_led != slot_store::StickLedMode::CustomCycle {
+            return;
+        }
+        if matches!(self.phase, Phase::StickLed(_) | Phase::Doze { .. }) {
+            return;
+        }
+        if !self.power.as_ref().is_some_and(Power::has_stick_led_color) {
+            return;
+        }
+        let n = self.state.stick_led_sequence.len();
+        if n < 2 {
+            return;
+        }
+        let now = self.now();
+        if now.saturating_sub(self.custom_cycle_ms) < 100 {
+            return;
+        }
+        const STOP_MS: u64 = 3500;
+        let total = STOP_MS * n as u64;
+        let pos = now % total;
+        let idx = (pos / STOP_MS) as usize;
+        let next = (idx + 1) % n;
+        let t = (pos % STOP_MS) as f32 / STOP_MS as f32;
+        let a = self.state.stick_led_sequence[idx];
+        let b = self.state.stick_led_sequence[next];
+        let col = [
+            (f32::from(a[0]) + (f32::from(b[0]) - f32::from(a[0])) * t).round() as u8,
+            (f32::from(a[1]) + (f32::from(b[1]) - f32::from(a[1])) * t).round() as u8,
+            (f32::from(a[2]) + (f32::from(b[2]) - f32::from(a[2])) * t).round() as u8,
+        ];
+        if let Some(prev) = self.custom_cycle_sent {
+            if !(0..3).any(|i| (i16::from(col[i]) - i16::from(prev[i])).abs() >= 6) {
+                return;
+            }
+        }
+        self.custom_cycle_ms = now;
+        self.custom_cycle_sent = Some(col);
+        self.preview_stick_led_rgb(col);
+    }
+
+    fn stick_led_page(&self, edit: &StickLedEdit) -> slot_ui::StickLedPage {
+        match edit {
+            StickLedEdit::ColorPicker {
+                hue,
+                sat,
+                val,
+                cursor,
+                stop,
+                ..
+            } => slot_ui::StickLedPage {
+                back: Some(
+                    if stop.is_some() {
+                        "Sequence"
+                    } else {
+                        "General"
+                    }
+                    .into(),
+                ),
+                screen: slot_ui::StickLedScreen::Picker {
+                    heading: match stop {
+                        Some(i) => format!("Stop {} Color", i + 1),
+                        None => "Stick LED Color".into(),
+                    },
+                    hue: *hue,
+                    sat: *sat,
+                    val: *val,
+                    cursor: *cursor,
+                },
+                legends: vec![
+                    Legend::new(ButtonLegend::A, "Save"),
+                    Legend::new(ButtonLegend::B, "Cancel"),
+                ],
+            },
+            StickLedEdit::Sequence { cursor } => slot_ui::StickLedPage {
+                back: Some("General".into()),
+                screen: slot_ui::StickLedScreen::Sequence {
+                    stops: self.state.stick_led_sequence.clone(),
+                    cursor: *cursor,
+                },
+                legends: vec![
+                    Legend::new(ButtonLegend::A, "Edit"),
+                    Legend::new(ButtonLegend::X, "Remove"),
+                    Legend::new(ButtonLegend::B, "Done"),
+                ],
+            },
+        }
+    }
+
+    fn stick_led_input(&mut self, edit: StickLedEdit, action: Action) {
+        let Action::GbaDown(btn) = action else {
+            return;
+        };
+        match edit {
+            StickLedEdit::ColorPicker {
+                mut hue,
+                mut sat,
+                mut val,
+                mut cursor,
+                stop,
+                original,
+            } => match btn {
+                Btn::Up => {
+                    cursor = (cursor + 2) % 3;
+                    self.phase = Phase::StickLed(StickLedEdit::ColorPicker {
+                        hue,
+                        sat,
+                        val,
+                        cursor,
+                        stop,
+                        original,
+                    });
+                }
+                Btn::Down => {
+                    cursor = (cursor + 1) % 3;
+                    self.phase = Phase::StickLed(StickLedEdit::ColorPicker {
+                        hue,
+                        sat,
+                        val,
+                        cursor,
+                        stop,
+                        original,
+                    });
+                }
+                Btn::Left | Btn::Right | Btn::L1 | Btn::R1 => {
+                    let right = matches!(btn, Btn::Right | Btn::R1);
+                    let fast = matches!(btn, Btn::L1 | Btn::R1);
+                    match cursor {
+                        0 => {
+                            let step: u16 = if fast { 30 } else { 6 };
+                            hue = if right {
+                                (hue + step) % 360
+                            } else {
+                                (hue + 360 - step) % 360
+                            };
+                        }
+                        1 => {
+                            let step: u8 = if fast { 20 } else { 5 };
+                            sat = if right {
+                                sat.saturating_add(step).min(100)
+                            } else {
+                                sat.saturating_sub(step)
+                            };
+                        }
+                        _ => {
+                            let step: u8 = if fast { 20 } else { 5 };
+                            val = if right {
+                                val.saturating_add(step).min(100)
+                            } else {
+                                val.saturating_sub(step).max(10)
+                            };
+                        }
+                    }
+                    let rgb = slot_ui::stick_led::hsv_u8(hue, sat, val);
+                    self.preview_stick_led_rgb(rgb);
+                    self.phase = Phase::StickLed(StickLedEdit::ColorPicker {
+                        hue,
+                        sat,
+                        val,
+                        cursor,
+                        stop,
+                        original,
+                    });
+                }
+                Btn::A => {
+                    let rgb = slot_ui::stick_led::hsv_u8(hue, sat, val);
+                    match stop {
+                        Some(i) => {
+                            if let Some(slot) = self.state.stick_led_sequence.get_mut(i) {
+                                *slot = rgb;
+                            }
+                            self.persist();
+                            self.phase = Phase::StickLed(StickLedEdit::Sequence { cursor: i });
+                            self.preview_stick_led_rgb(rgb);
+                        }
+                        None => {
+                            self.state.stick_led_color = slot_store::StickLedColor::Custom(rgb);
+                            let rest = dim_rgb(rgb, 0.55);
+                            self.reactive_led.reset(rest);
+                            let cfg = self.stick_led_config();
+                            if let Some(power) = &mut self.power {
+                                power.set_stick_led(cfg);
+                            }
+                            self.persist();
+                            self.phase = Phase::QuickMenu {
+                                row: QuickRow::StickLedColor,
+                            };
+                        }
+                    }
+                }
+                Btn::B => match stop {
+                    Some(i) => {
+                        if let Some(slot) = self.state.stick_led_sequence.get_mut(i) {
+                            *slot = original;
+                        }
+                        self.phase = Phase::StickLed(StickLedEdit::Sequence { cursor: i });
+                        self.preview_stick_led_rgb(original);
+                    }
+                    None => {
+                        let cfg = self.stick_led_config();
+                        if let Some(power) = &mut self.power {
+                            power.set_stick_led(cfg);
+                        }
+                        self.phase = Phase::QuickMenu {
+                            row: QuickRow::StickLedColor,
+                        };
+                    }
+                },
+                _ => {}
+            },
+            StickLedEdit::Sequence { mut cursor } => {
+                let len = self.state.stick_led_sequence.len();
+                let can_add = len < 8;
+                let total = len + usize::from(can_add);
+                match btn {
+                    Btn::Up if total > 0 => {
+                        cursor = (cursor + total - 1) % total;
+                        self.phase = Phase::StickLed(StickLedEdit::Sequence { cursor });
+                        if let Some(&rgb) = self.state.stick_led_sequence.get(cursor) {
+                            self.preview_stick_led_rgb(rgb);
+                        }
+                    }
+                    Btn::Down if total > 0 => {
+                        cursor = (cursor + 1) % total;
+                        self.phase = Phase::StickLed(StickLedEdit::Sequence { cursor });
+                        if let Some(&rgb) = self.state.stick_led_sequence.get(cursor) {
+                            self.preview_stick_led_rgb(rgb);
+                        }
+                    }
+                    Btn::A => {
+                        if cursor < len {
+                            let rgb = self.state.stick_led_sequence[cursor];
+                            let (hue, sat, val) = slot_ui::stick_led::rgb_to_hsv(rgb);
+                            self.phase = Phase::StickLed(StickLedEdit::ColorPicker {
+                                hue,
+                                sat,
+                                val: val.max(10),
+                                cursor: 0,
+                                stop: Some(cursor),
+                                original: rgb,
+                            });
+                            self.preview_stick_led_rgb(rgb);
+                        } else if can_add {
+                            let new_hue = ((len as u16) * 55) % 360;
+                            let rgb = slot_ui::stick_led::hsv_u8(new_hue, 95, 100);
+                            self.state.stick_led_sequence.push(rgb);
+                            let idx = self.state.stick_led_sequence.len() - 1;
+                            self.persist();
+                            self.phase = Phase::StickLed(StickLedEdit::ColorPicker {
+                                hue: new_hue,
+                                sat: 95,
+                                val: 100,
+                                cursor: 0,
+                                stop: Some(idx),
+                                original: rgb,
+                            });
+                            self.preview_stick_led_rgb(rgb);
+                        }
+                    }
+                    Btn::X if cursor < len && len > 2 => {
+                        self.state.stick_led_sequence.remove(cursor);
+                        let new_len = self.state.stick_led_sequence.len();
+                        cursor = cursor.min(new_len.saturating_sub(1));
+                        self.persist();
+                        self.phase = Phase::StickLed(StickLedEdit::Sequence { cursor });
+                        if let Some(&rgb) = self.state.stick_led_sequence.get(cursor) {
+                            self.preview_stick_led_rgb(rgb);
+                        }
+                    }
+                    Btn::L1 if cursor > 0 && cursor < len => {
+                        self.state.stick_led_sequence.swap(cursor, cursor - 1);
+                        cursor -= 1;
+                        self.persist();
+                        self.phase = Phase::StickLed(StickLedEdit::Sequence { cursor });
+                    }
+                    Btn::R1 if cursor + 1 < len => {
+                        self.state.stick_led_sequence.swap(cursor, cursor + 1);
+                        cursor += 1;
+                        self.persist();
+                        self.phase = Phase::StickLed(StickLedEdit::Sequence { cursor });
+                    }
+                    Btn::B => {
+                        self.custom_cycle_sent = None;
+                        self.custom_cycle_ms = 0;
+                        let cfg = self.stick_led_config();
+                        if let Some(power) = &mut self.power {
+                            power.set_stick_led(cfg);
+                        }
+                        self.phase = Phase::QuickMenu {
+                            row: QuickRow::StickLedSequence,
+                        };
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
     pub fn set_power(&mut self, mut power: Power) {
         power.set_backlight(self.state.brightness);
+        let rest = dim_rgb(self.state.stick_led_color.rgb(), 0.6);
+        self.reactive_led.reset(rest);
+        power.set_stick_led(self.stick_led_config());
         self.headphones = power.headphones();
         self.hud.set_headphones(self.headphones);
         self.restore_clock(&mut power);
@@ -4155,7 +4576,10 @@ impl App {
     fn cheats_input(&mut self, cursor: usize, action: Action) {
         let n = self.cheats.len();
         if n == 0 {
-            self.cheats_page = None;
+            if matches!(action, Action::GbaDown(Btn::B) | Action::QuickMenu) {
+                self.cheats_page = None;
+                self.in_game_menu = Some(QuickRow::Cheats);
+            }
             return;
         }
         let cursor = cursor.min(n - 1);
@@ -4169,6 +4593,14 @@ impl App {
                 self.cheats[cursor].enabled = !self.cheats[cursor].enabled;
                 self.cheats_pending = true;
             }
+            Action::GbaDown(Btn::X) => {
+                if self.cheats.iter().any(|c| c.enabled) {
+                    for c in &mut self.cheats {
+                        c.enabled = false;
+                    }
+                    self.cheats_pending = true;
+                }
+            }
             Action::GbaDown(Btn::B) | Action::QuickMenu => {
                 self.cheats_page = None;
                 self.in_game_menu = Some(QuickRow::Cheats);
@@ -4178,9 +4610,19 @@ impl App {
     }
 
     fn cheats_list(&self, cursor: usize) -> ListPage {
+        let active = self.cheats.iter().filter(|c| c.enabled).count();
+        let status = if active == 0 {
+            self.core().text().into()
+        } else {
+            format!("{active} active · {}", self.core().text())
+        };
+        let mut legends = vec![back_legend(), Legend::new(ButtonLegend::A, "Toggle")];
+        if active > 0 {
+            legends.push(Legend::new(ButtonLegend::X, "All Off"));
+        }
         ListPage {
             title: "Cheats".into(),
-            status: self.core().text().into(),
+            status,
             cursor: cursor.min(self.cheats.len().saturating_sub(1)),
             rows: self
                 .cheats
@@ -4192,7 +4634,27 @@ impl App {
                     icon: None,
                 })
                 .collect(),
-            legends: vec![back_legend(), Legend::new(ButtonLegend::A, "Toggle")],
+            legends,
+        }
+    }
+
+    fn cheats_empty_page(&self) -> TextPage {
+        let (sys, game) = match &self.phase {
+            Phase::Playing { cart } => (self.playing_platform().dir_name(), cart.as_str()),
+            _ => ("SYSTEM", "Game"),
+        };
+        let body = format!(
+            "No cheats found for this game.\n\n\
+             Add a RetroArch .cht file on your SD card at:\n\
+             Cheats/{sys}/{game}.cht\n\n\
+             You can also upload .cht files from your phone in Settings > Network > Upload.\n\n\
+             Relaunch the game after adding cheats."
+        );
+        TextPage {
+            title: "Cheats".into(),
+            status: self.core().text().into(),
+            lines: slot_ui::wrap_text(&body),
+            legends: vec![back_legend()],
         }
     }
 
@@ -4409,6 +4871,7 @@ impl App {
             Phase::TailscaleLogin | Phase::SyncthingId => (4, String::new()),
             Phase::Upload { note } => (4, format!("{note:?}")),
             Phase::Apps => (4, String::new()),
+            Phase::StickLed(edit) => (4, format!("{edit:?}")),
             Phase::Polaroids { .. } => (
                 1,
                 format!("{:?}", self.polaroids.as_ref().map(Polaroids::dots)),
@@ -4745,6 +5208,7 @@ impl App {
             Phase::SyncthingId => self.syncthing_id_input(action),
             Phase::Upload { .. } => self.upload_input(action),
             Phase::Apps => self.apps_input(action),
+            Phase::StickLed(edit) => self.stick_led_input(edit, action),
             Phase::Updates { cursor } => self.updates_input(cursor, action),
             Phase::CoreDownloads { cursor } => self.core_downloads_input(cursor, action),
             Phase::GameArt { cursor, .. } => self.game_art_input(cursor, action),
@@ -6498,7 +6962,7 @@ impl App {
     fn tend_music(&mut self) {
         let volume = self.output_volume();
         if let Some(apps) = &mut self.apps {
-            apps.tend();
+            apps.tend(self.music.as_ref());
             apps.set_volume(volume);
         }
         let watching = self.apps.as_ref().is_some_and(Apps::watching);
@@ -7314,7 +7778,11 @@ impl App {
             return Some(PageModel::List(self.core_options_page(options, *cursor)));
         }
         if let (Some(cursor), Phase::Playing { .. }) = (self.cheats_page, &self.phase) {
-            return Some(PageModel::List(self.cheats_list(cursor)));
+            return Some(if self.cheats.is_empty() {
+                PageModel::Text(self.cheats_empty_page())
+            } else {
+                PageModel::List(self.cheats_list(cursor))
+            });
         }
         if let (Some(picker), Phase::Playing { .. }) = (&self.save_backups, &self.phase) {
             return Some(PageModel::List(
@@ -7376,6 +7844,9 @@ impl App {
                 let music = self.music.as_ref().map(Music::view);
                 self.apps.as_ref()?.page(music.as_ref())
             }
+            Phase::StickLed(edit) => Some(PageModel::Screen(slot_ui::AppPage::StickLed(
+                self.stick_led_page(edit),
+            ))),
             Phase::Upload { note } => Some(PageModel::Qr(QrPage {
                 title: "Upload from Phone".into(),
                 status: match (note, self.upload_url()) {
@@ -7633,6 +8104,25 @@ impl App {
                     cursor: 0,
                 };
             }
+            QuickRow::StickLedColor => {
+                let rgb = self.state.stick_led_color.rgb();
+                let (hue, sat, val) = slot_ui::stick_led::rgb_to_hsv(rgb);
+                self.phase = Phase::StickLed(StickLedEdit::ColorPicker {
+                    hue,
+                    sat,
+                    val: val.max(10),
+                    cursor: 0,
+                    stop: None,
+                    original: rgb,
+                });
+                self.preview_stick_led_rgb(rgb);
+            }
+            QuickRow::StickLedSequence => {
+                self.phase = Phase::StickLed(StickLedEdit::Sequence { cursor: 0 });
+                if let Some(&rgb) = self.state.stick_led_sequence.first() {
+                    self.preview_stick_led_rgb(rgb);
+                }
+            }
             QuickRow::SleepAfter | QuickRow::PowerOffAfter | QuickRow::BootLogo => {
                 self.change_setting(row, true)
             }
@@ -7789,6 +8279,7 @@ impl App {
             | QuickRow::Clock
             | QuickRow::MenuSounds
             | QuickRow::Haptics
+            | QuickRow::StickLed
             | QuickRow::TvSound
             | QuickRow::Recents
             | QuickRow::ShowHidden
@@ -7991,6 +8482,24 @@ impl App {
             QuickRow::Clock => s.clock_12h = !s.clock_12h,
             QuickRow::MenuSounds => s.menu_sounds = !s.menu_sounds,
             QuickRow::Haptics => s.haptics = !s.haptics,
+            QuickRow::StickLed => {
+                s.stick_led = s.stick_led.step(right);
+                let rest = dim_rgb(self.state.stick_led_color.rgb(), 0.6);
+                self.reactive_led.reset(rest);
+                let cfg = self.stick_led_config();
+                if let Some(power) = &mut self.power {
+                    power.set_stick_led(cfg);
+                }
+            }
+            QuickRow::StickLedColor => {
+                s.stick_led_color = s.stick_led_color.step(right);
+                let rest = dim_rgb(self.state.stick_led_color.rgb(), 0.6);
+                self.reactive_led.reset(rest);
+                let cfg = self.stick_led_config();
+                if let Some(power) = &mut self.power {
+                    power.set_stick_led(cfg);
+                }
+            }
             QuickRow::TvSound => s.tv_sound = !s.tv_sound,
             QuickRow::WallpaperTint => s.wallpaper_tint = s.wallpaper_tint.step(right),
             QuickRow::BatteryDisplay => s.battery_display = s.battery_display.step(right),
@@ -8057,6 +8566,7 @@ impl App {
             | QuickRow::Reload
             | QuickRow::Controls
             | QuickRow::Cheats
+            | QuickRow::StickLedSequence
             | QuickRow::Bezel => return,
         }
         self.persist();
@@ -8593,7 +9103,9 @@ impl App {
     pub fn layout(&self) -> Layout {
         // The menu's own canvas stays until its strip has slid away: the strip is placed on the
         // canvas, so on the game's it would jump up into the picture as the menu closed.
-        if matches!(self.phase, Phase::Playing { .. }) && self.in_game_menu_panel().is_some() {
+        if matches!(self.phase, Phase::Playing { .. })
+            && (self.in_game_menu_panel().is_some() || self.game_page_open())
+        {
             return IN_GAME_MENU;
         }
         match &self.phase {
@@ -8708,6 +9220,7 @@ impl App {
         self.tend_clock();
         self.take_uploads();
         self.tend_music();
+        self.tend_stick_led_cycle();
         if let Some(scraper) = &self.scraper {
             self.scrape_view = scraper.view();
             self.show_scraped();
@@ -10499,6 +11012,23 @@ impl App {
             }
             Phase::Apps => {
                 self.draw_app_screen(out);
+                return;
+            }
+            Phase::StickLed(_) => {
+                if let Some((tex, w, h)) = self.page_face {
+                    let canvas = self.canvas();
+                    let (w, h) = (w as f32, h as f32);
+                    out.push(Draw::Tex {
+                        x: canvas.centred(w).round(),
+                        y: ((canvas.h - h) / 2.0).round(),
+                        w,
+                        h,
+                        tex,
+                        alpha: 1.0,
+                    });
+                } else {
+                    self.black(1.0, out);
+                }
                 return;
             }
             Phase::AppEjecting { .. } if self.app_power > 0.0 => {
@@ -13766,6 +14296,204 @@ impl App {
     }
 }
 
+/// Smoothed, rate-limited per-LED directional wave controller for 8-LED stick rings.
+///
+/// Each stick independently illuminates a directional wave along its 8 LEDs pointing in the
+/// exact direction the stick is pushed (using measured hardware ring angles: Left ring LED 0
+/// at top counter-clockwise, Right ring LED 0 at right counter-clockwise), with a subtle
+/// travelling surge while held and a calm glide back to the resting `StickLedColor` on release.
+/// Updates are capped at <= 12.5 Hz (80 ms) with a channel deadband so serial is never spammed.
+#[derive(Clone, Debug, Default)]
+struct ReactiveLed {
+    left: [[f32; 3]; 8],
+    right: [[f32; 3]; 8],
+    left_dir: Option<[f32; 2]>,
+    right_dir: Option<[f32; 2]>,
+    left_hold_until: Millis,
+    right_hold_until: Millis,
+    last_sent: Option<(slot_power::StickLedRing, slot_power::StickLedRing)>,
+    last_send_ms: Millis,
+}
+
+const REACTIVE_DEADZONE: f32 = 0.28;
+const REACTIVE_HOLD_MS: Millis = 550;
+const REACTIVE_INTERVAL_MS: Millis = 80;
+const REACTIVE_DEADBAND: i16 = 10;
+const REACTIVE_SMOOTH: f32 = 0.28;
+
+/// Physical LED 0 angle (in degrees, +x = 0°, +y = 90°) on Anbernic H700 rings (both CCW):
+/// Left ring: 0=Top (-90°), 2=Left (180°), 4=Bottom (90°), 6=Right (0°).
+/// Right ring: 0=Right (0°), 2=Top (-90°), 4=Left (180°), 6=Bottom (90°).
+const LEFT_RING_START_DEG: f32 = -90.0;
+const RIGHT_RING_START_DEG: f32 = 0.0;
+
+fn dim_rgb([r, g, b]: [u8; 3], factor: f32) -> [u8; 3] {
+    [
+        (f32::from(r) * factor).round().clamp(0.0, 255.0) as u8,
+        (f32::from(g) * factor).round().clamp(0.0, 255.0) as u8,
+        (f32::from(b) * factor).round().clamp(0.0, 255.0) as u8,
+    ]
+}
+
+fn hsv_to_rgb(h_deg: f32, s: f32, v: f32) -> [f32; 3] {
+    let h = h_deg.rem_euclid(360.0) / 60.0;
+    let c = v * s;
+    let x = c * (1.0 - (h % 2.0 - 1.0).abs());
+    let m = v - c;
+    let (r, g, b) = match h as u32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    [(r + m) * 255.0, (g + m) * 255.0, (b + m) * 255.0]
+}
+
+#[allow(clippy::too_many_arguments)]
+fn update_ring(
+    x: i16,
+    y: i16,
+    start_deg: f32,
+    rest: [f32; 3],
+    now: Millis,
+    cur: &mut [[f32; 3]; 8],
+    dir: &mut Option<[f32; 2]>,
+    hold_until: &mut Millis,
+) -> ([[u8; 3]; 8], [u8; 3]) {
+    let fx = f32::from(x) / 32767.0;
+    let fy = f32::from(y) / 32767.0;
+    let mag = fx.hypot(fy);
+    let active = if mag >= REACTIVE_DEADZONE {
+        let d = [fx / mag, fy / mag];
+        *dir = Some(d);
+        *hold_until = now.saturating_add(REACTIVE_HOLD_MS);
+        Some((d, true))
+    } else if now < *hold_until {
+        dir.map(|d| (d, false))
+    } else {
+        *dir = None;
+        None
+    };
+
+    // Subtle travelling wave phase while actively pushing (1.4s period: chill, not frantic).
+    let phase = ((now % 1400) as f32 / 1400.0) * 2.0 - 1.0;
+    let mut out = [[0u8; 3]; 8];
+    let mut peak = [
+        rest[0].round().clamp(0.0, 255.0) as u8,
+        rest[1].round().clamp(0.0, 255.0) as u8,
+        rest[2].round().clamp(0.0, 255.0) as u8,
+    ];
+
+    if let Some(([dx, dy], pushing)) = active {
+        let hue = dy.atan2(dx).to_degrees().rem_euclid(360.0);
+        let accent = hsv_to_rgb(hue, 0.92, 1.0);
+        peak = [
+            accent[0].round().clamp(0.0, 255.0) as u8,
+            accent[1].round().clamp(0.0, 255.0) as u8,
+            accent[2].round().clamp(0.0, 255.0) as u8,
+        ];
+        for i in 0..8 {
+            let rad = (start_deg - 45.0 * i as f32).to_radians();
+            let align = rad.cos() * dx + rad.sin() * dy;
+            let spot = ((align + 0.25) / 1.25).clamp(0.0, 1.0).powf(1.8);
+            let wave = if pushing {
+                let dist = (align - phase).abs();
+                (1.0 - dist * 1.4).clamp(0.0, 1.0) * 0.35
+            } else {
+                0.0
+            };
+            let w = (spot + wave).clamp(0.0, 1.0);
+            let bg = 0.22;
+            let target = [
+                rest[0] * bg * (1.0 - w) + accent[0] * w,
+                rest[1] * bg * (1.0 - w) + accent[1] * w,
+                rest[2] * bg * (1.0 - w) + accent[2] * w,
+            ];
+            for c in 0..3 {
+                cur[i][c] += (target[c] - cur[i][c]) * REACTIVE_SMOOTH;
+                out[i][c] = cur[i][c].round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    } else {
+        for i in 0..8 {
+            for c in 0..3 {
+                cur[i][c] += (rest[c] - cur[i][c]) * REACTIVE_SMOOTH;
+                out[i][c] = cur[i][c].round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    (out, peak)
+}
+
+fn ring_changed(a: &[[u8; 3]; 8], b: &[[u8; 3]; 8]) -> bool {
+    (0..8).any(|i| {
+        (0..3).any(|c| (i16::from(a[i][c]) - i16::from(b[i][c])).abs() >= REACTIVE_DEADBAND)
+    })
+}
+
+impl ReactiveLed {
+    fn reset(&mut self, rest: [u8; 3]) {
+        let f = [f32::from(rest[0]), f32::from(rest[1]), f32::from(rest[2])];
+        self.left = [f; 8];
+        self.right = [f; 8];
+        self.left_dir = None;
+        self.right_dir = None;
+        self.left_hold_until = 0;
+        self.right_hold_until = 0;
+        self.last_sent = Some(([rest; 8], [rest; 8]));
+        self.last_send_ms = 0;
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn step(
+        &mut self,
+        sticks: [i16; 4],
+        rest: [u8; 3],
+        now: Millis,
+    ) -> Option<([[u8; 3]; 8], [[u8; 3]; 8], [u8; 3], [u8; 3])> {
+        let rest_f = [f32::from(rest[0]), f32::from(rest[1]), f32::from(rest[2])];
+        if self.last_sent.is_none() {
+            self.reset(rest);
+        }
+        let (left, peak_l) = update_ring(
+            sticks[0],
+            sticks[1],
+            LEFT_RING_START_DEG,
+            rest_f,
+            now,
+            &mut self.left,
+            &mut self.left_dir,
+            &mut self.left_hold_until,
+        );
+        let (right, peak_r) = update_ring(
+            sticks[2],
+            sticks[3],
+            RIGHT_RING_START_DEG,
+            rest_f,
+            now,
+            &mut self.right,
+            &mut self.right_dir,
+            &mut self.right_hold_until,
+        );
+
+        if now.saturating_sub(self.last_send_ms) < REACTIVE_INTERVAL_MS {
+            return None;
+        }
+        let changed = match &self.last_sent {
+            Some((prev_l, prev_r)) => ring_changed(&left, prev_l) || ring_changed(&right, prev_r),
+            None => true,
+        };
+        if !changed {
+            return None;
+        }
+        self.last_send_ms = now;
+        self.last_sent = Some((left, right));
+        Some((left, right, peak_l, peak_r))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -13810,5 +14538,53 @@ mod tests {
             "a recovered session was still torn down after LINK_LOST_MS"
         );
         assert_eq!(app.link_badge(), LinkBadge::Hosting);
+    }
+    #[test]
+    fn reactive_stick_led_respects_deadzone_rate_limit_and_independent_rings() {
+        let rest = [100, 120, 150];
+        let mut r = ReactiveLed::default();
+        r.reset(rest);
+
+        // Small jitter inside deadzone never emits a frame.
+        assert_eq!(r.step([2000, -1500, 1000, 500], rest, 200), None);
+
+        // Deflect left stick RIGHT (+x): LED 6 is Right on the left ring, LED 2 is Left (opposite).
+        let mut emitted = None;
+        let mut last_emit_ms = 0;
+        for step in 1..=6 {
+            let now = 200 + step * 80;
+            if let Some(frame) = r.step([30_000, 0, 0, 0], rest, now) {
+                emitted = Some(frame);
+                last_emit_ms = now;
+            }
+        }
+        let (left, right, _, _) = emitted.expect("expected reactive update on left stick");
+        assert!(
+            left[6][0] > left[2][0] + 80,
+            "left ring LED 6 (Right) should lead LED 2 (Left): {left:?}"
+        );
+        assert_eq!(right, [rest; 8], "right ring should stay at resting color");
+
+        // Rate limit: 16ms after last emission must not emit.
+        assert_eq!(
+            r.step([30_000, 0, 0, -30_000], rest, last_emit_ms + 16),
+            None
+        );
+
+        // Deflect right stick UP (-y): LED 2 is Top on the right ring, LED 6 is Bottom (opposite).
+        let mut right_emitted = None;
+        for step in 1..=6 {
+            let now = last_emit_ms + step * 80;
+            if let Some(frame) = r.step([30_000, 0, 0, -30_000], rest, now) {
+                right_emitted = Some(frame);
+            }
+        }
+        let (_, right_after, _, _) =
+            right_emitted.expect("expected reactive update on right stick");
+        let sum = |c: [u8; 3]| u16::from(c[0]) + u16::from(c[1]) + u16::from(c[2]);
+        assert!(
+            sum(right_after[2]) > sum(right_after[6]) + 80,
+            "right ring LED 2 (Top) should lead LED 6 (Bottom): {right_after:?}"
+        );
     }
 }

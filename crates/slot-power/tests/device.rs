@@ -528,3 +528,222 @@ fn a_trimui_motor_is_switched_by_its_gpio_and_driven_by_the_strength() {
         "half strength drove {uv} µV"
     );
 }
+
+#[test]
+fn awinic_stick_led_is_probed_separately_and_toggles_flow_and_off() {
+    let d = sysfs_with("140", "80", Some("Discharging"));
+    let aw = d.path().join("class/leds/awinic1/device");
+    fs::create_dir_all(&aw).unwrap();
+    fs::write(
+        d.path().join("class/leds/awinic1/brightness"),
+        "255
+",
+    )
+    .unwrap();
+    fs::write(
+        aw.join("rgb_mode"),
+        "flow
+",
+    )
+    .unwrap();
+
+    let mut p = DevicePlatform::probe(d.path(), d.path().to_path_buf());
+    assert!(p.has_stick_led());
+
+    // Status LED updates must leave the stick ring alone.
+    p.set_led(LedState::Low);
+    assert_eq!(
+        fs::read_to_string(d.path().join("class/leds/awinic1/brightness")).unwrap(),
+        "255
+"
+    );
+
+    p.set_stick_led(slot_power::StickLedConfig::OFF);
+    assert_eq!(
+        fs::read_to_string(aw.join("rgb_mode")).unwrap(),
+        "off
+"
+    );
+
+    p.set_stick_led(slot_power::StickLedConfig::DEFAULT);
+    assert_eq!(
+        fs::read_to_string(aw.join("rgb_mode")).unwrap(),
+        "flow
+"
+    );
+}
+
+#[test]
+fn power_turns_stick_led_off_on_doze_and_restores_choice_on_wake() {
+    use slot_power::{LidPolicy, Power, StickLedConfig};
+    use std::time::Duration;
+
+    let d = sysfs_with("140", "80", Some("Discharging"));
+    let aw = d.path().join("class/leds/awinic1/device");
+    fs::create_dir_all(&aw).unwrap();
+    fs::write(
+        aw.join("rgb_mode"),
+        "flow
+",
+    )
+    .unwrap();
+
+    let mut power = Power::new(
+        Box::new(DevicePlatform::probe(d.path(), d.path().to_path_buf())),
+        Duration::from_secs(60),
+    );
+    assert!(power.has_stick_led());
+    power.set_stick_led(StickLedConfig::DEFAULT);
+    power.on_close();
+    assert_eq!(
+        fs::read_to_string(aw.join("rgb_mode")).unwrap(),
+        "off
+"
+    );
+    power.on_open();
+    assert_eq!(
+        fs::read_to_string(aw.join("rgb_mode")).unwrap(),
+        "flow
+"
+    );
+
+    // If the user turned Stick LED off, waking from sleep must keep it off even if a post-sleep
+    // hook wrote flow behind slot's back.
+    power.set_stick_led(StickLedConfig::OFF);
+    power.on_close();
+    fs::write(
+        aw.join("rgb_mode"),
+        "flow
+",
+    )
+    .unwrap();
+    power.on_open();
+    assert_eq!(
+        fs::read_to_string(aw.join("rgb_mode")).unwrap(),
+        "off
+"
+    );
+}
+
+#[test]
+fn anbernic_serial_stick_led_probes_only_rgb_models_and_writes_frames() {
+    use slot_power::{StickLedConfig, StickLedEffect};
+
+    let d = sysfs_with("140", "80", Some("Discharging"));
+    let bat = d.path().join("class/power_supply/axp2202-battery");
+    fs::create_dir_all(&bat).unwrap();
+    fs::write(bat.join("mcu_pwr"), "0\n").unwrap();
+    let dev = tempfile::tempdir().unwrap();
+    let tty = dev.path().join("ttyS5");
+    fs::write(&tty, []).unwrap();
+
+    // Non-RGB H700 models (e.g. RG34XX SP) must not expose Stick LED even when mcu_pwr/ttyS5 exist.
+    let no_rgb = DevicePlatform::probe_with(
+        d.path(),
+        dev.path(),
+        Some("rg34xxsp"),
+        d.path().to_path_buf(),
+    );
+    assert!(!no_rgb.has_stick_led());
+
+    // RGB H700 models (RG CubeXX, RG40XX H/V) expose it and send the muOS/KNULLI serial protocol.
+    for target in ["rgcubexx", "rg40xxh", "rg40xxv"] {
+        let mut p =
+            DevicePlatform::probe_with(d.path(), dev.path(), Some(target), d.path().to_path_buf());
+        assert!(p.has_stick_led(), "{target} should have stick LED");
+        assert!(p.has_stick_led_color(), "{target} should support RGB color");
+
+        let breath = StickLedConfig {
+            effect: StickLedEffect::Breath,
+            rgb: [0x00, 0xe5, 0xff],
+            rgb_right: None,
+            rings: None,
+        };
+        p.set_stick_led(breath);
+        assert_eq!(fs::read_to_string(bat.join("mcu_pwr")).unwrap(), "1\n");
+        let pkt = fs::read(&tty).unwrap();
+        assert_eq!(pkt.len(), 51);
+        assert_eq!(pkt[0], 4); // Breath slow mode
+        assert_eq!(&pkt[2..5], &[0x00, 0xe5, 0xff]);
+        assert_eq!(pkt, slot_power::anbernic_led_packet(breath));
+
+        let cycle = StickLedConfig {
+            effect: StickLedEffect::Cycle,
+            rgb: [0, 0, 0],
+            rgb_right: None,
+            rings: None,
+        };
+        p.set_stick_led(cycle);
+        let pkt = fs::read(&tty).unwrap();
+        assert_eq!(pkt.len(), 6);
+        assert_eq!(pkt[0], 5); // Mono rainbow cycle
+
+        let reactive = StickLedConfig {
+            effect: StickLedEffect::Reactive,
+            rgb: [0x10, 0x20, 0x30],
+            rgb_right: Some([0xaa, 0xbb, 0xcc]),
+            rings: None,
+        };
+        p.set_stick_led(reactive);
+        let pkt = fs::read(&tty).unwrap();
+        assert_eq!(pkt.len(), 51);
+        assert_eq!(pkt[0], 1); // Solid per-zone mode
+        assert_eq!(&pkt[2..5], &[0xaa, 0xbb, 0xcc]); // right ring first
+        assert_eq!(&pkt[26..29], &[0x10, 0x20, 0x30]); // left ring second
+
+        p.set_stick_led(StickLedConfig::OFF);
+        assert_eq!(fs::read_to_string(bat.join("mcu_pwr")).unwrap(), "0\n");
+        assert_eq!(
+            fs::read(&tty).unwrap(),
+            slot_power::anbernic_led_packet(StickLedConfig::OFF)
+        );
+    }
+}
+
+#[test]
+fn trimui_led_anim_toggles_scale_and_effect() {
+    use slot_power::{StickLedConfig, StickLedEffect};
+
+    let d = sysfs_with("140", "80", Some("Discharging"));
+    let anim = d.path().join("class/led_anim");
+    fs::create_dir_all(&anim).unwrap();
+    for f in [
+        "max_scale",
+        "effect_rgb_hex_lr",
+        "effect_duration_lr",
+        "effect_cycles_lr",
+        "effect_lr",
+        "effect_enable",
+    ] {
+        fs::write(anim.join(f), "0\n").unwrap();
+    }
+
+    let dev = tempfile::tempdir().unwrap();
+    let mut p = DevicePlatform::probe_with(d.path(), dev.path(), None, d.path().to_path_buf());
+    assert!(p.has_stick_led());
+    assert!(p.has_stick_led_color());
+
+    p.set_stick_led(StickLedConfig {
+        effect: StickLedEffect::Breath,
+        rgb: [0xff, 0x2e, 0xa6],
+        rgb_right: None,
+        rings: None,
+    });
+    assert_eq!(fs::read_to_string(anim.join("max_scale")).unwrap(), "40\n");
+    assert_eq!(
+        fs::read_to_string(anim.join("effect_rgb_hex_lr")).unwrap(),
+        "FF2EA6 \n"
+    );
+    assert_eq!(fs::read_to_string(anim.join("effect_lr")).unwrap(), "2\n");
+    assert_eq!(
+        fs::read_to_string(anim.join("effect_enable")).unwrap(),
+        "1\n"
+    );
+
+    p.set_stick_led(StickLedConfig::OFF);
+    assert_eq!(fs::read_to_string(anim.join("max_scale")).unwrap(), "0\n");
+    assert_eq!(
+        fs::read_to_string(anim.join("effect_enable")).unwrap(),
+        "0\n"
+    );
+}

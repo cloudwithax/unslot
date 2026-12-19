@@ -555,3 +555,67 @@ fn hardcore_wants_play_between_pauses() {
     c.set_hardcore(false);
     assert_eq!(c.pause_wait(), 0);
 }
+
+#[test]
+fn achievements_stay_active_when_load_finishes_before_memory_is_mapped() {
+    let fake = Arc::new(OneRelease {
+        every_hash: true,
+        ..Default::default()
+    });
+    let mut c = Cheevos::new(fake.clone()).unwrap();
+    c.login("Benni", "t0k3n");
+    wait(&c, |n| matches!(n, Notice::LoggedIn(_)));
+    let d = tempfile::tempdir().unwrap();
+    let rom = d.path().join("Crazy Taxi (USA).gba");
+    std::fs::write(&rom, (0..=255u8).cycle().take(1024).collect::<Vec<_>>()).unwrap();
+    c.load_game(&rom, Console::GBA);
+
+    // Wait until the server has answered startsession — BEFORE memory is mapped.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !fake
+        .seen
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|p| p.starts_with("r=startsession"))
+    {
+        assert!(
+            Instant::now() < deadline,
+            "startsession was never requested"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // Give the HTTP worker time to finish processing the response.
+    std::thread::sleep(Duration::from_millis(50));
+
+    // Now map memory (as the emulator thread does on its first frame) and activate via frame().
+    let mut ram = vec![0u8; 0x40000];
+    let mapped = unsafe {
+        c.set_memory(std::ptr::null(), 0, Console::GBA, &mut |id| match id {
+            2 => Some((ram.as_mut_ptr(), ram.len())),
+            _ => None,
+        })
+    };
+    assert!(mapped >= 0x40000, "{mapped}");
+
+    // First frame activates the queued game and validates addresses against the mapped RAM.
+    c.frame();
+    assert!(
+        c.take()
+            .iter()
+            .any(|n| matches!(n, Notice::GameLoaded(Ok(_)))),
+        "expected GameLoaded after first frame with mapped memory"
+    );
+
+    // One frame with ram[0] == 0 moves the achievement from WAITING to ACTIVE.
+    c.frame();
+    // Trigger achievement 5001 (0xH0000=1): it must not have been disabled as an invalid address.
+    ram[0] = 1;
+    c.frame();
+    assert!(
+        c.take()
+            .iter()
+            .any(|n| matches!(n, Notice::Unlocked { title, .. } if title == "First")),
+        "expected achievement to unlock"
+    );
+}

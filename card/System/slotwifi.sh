@@ -40,8 +40,9 @@ wifi_up() {
 		sleep 0.25 2>/dev/null || sleep 1
 		m=$((m + 1))
 	done
+	# BaseOS 1.6+ defers loading 8821cs.ko until past first frame (~3.8s, up to ~12s on slow radios).
 	w=0
-	while [ ! -d "$NET/wlan0" ] && [ "$w" -lt 40 ]; do
+	while [ ! -d "$NET/wlan0" ] && [ "$w" -lt $((${AGS_WIFI_PHY_WAIT_S:-20} * 4)) ]; do
 		sleep 0.25 2>/dev/null || sleep 1
 		w=$((w + 1))
 	done

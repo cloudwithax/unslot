@@ -246,6 +246,9 @@ fn a_card_from_before_the_settings_keeps_all_its_values() {
             clock_set: true,
             utc_offset_min: -300,
             rumble: true,
+            stick_led: slot_store::StickLedMode::Rainbow,
+            stick_led_color: slot_store::StickLedColor::Ice,
+            stick_led_sequence: slot_store::default_stick_led_sequence(),
             dpad_stick: false,
             show_fps: false,
             dim: 0,
@@ -815,4 +818,27 @@ fn a_temp_left_by_an_interrupted_write_is_swept_and_nothing_else() {
     for p in &keep {
         assert!(p.exists(), "swept {}", p.display());
     }
+}
+
+#[test]
+fn stick_led_custom_color_and_sequence_round_trip() {
+    let d = tempdir().unwrap();
+    std::fs::create_dir_all(d.path().join("Config")).unwrap();
+    let state = SlotState {
+        stick_led: slot_store::StickLedMode::CustomCycle,
+        stick_led_color: slot_store::StickLedColor::Custom([0xFF, 0x66, 0x00]),
+        stick_led_sequence: vec![[0x10, 0x20, 0x30], [0xAA, 0xBB, 0xCC], [0xFF, 0x00, 0x88]],
+        ..SlotState::default()
+    };
+    write_slot_state(d.path(), &state).unwrap();
+    let got = read_slot_state(d.path());
+    assert_eq!(got.stick_led, slot_store::StickLedMode::CustomCycle);
+    assert_eq!(
+        got.stick_led_color,
+        slot_store::StickLedColor::Custom([0xFF, 0x66, 0x00])
+    );
+    assert_eq!(
+        got.stick_led_sequence,
+        vec![[0x10, 0x20, 0x30], [0xAA, 0xBB, 0xCC], [0xFF, 0x00, 0x88]]
+    );
 }

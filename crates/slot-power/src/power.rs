@@ -1,11 +1,12 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use crate::{Battery, Charge, LedState, LidPolicy, Platform};
+use crate::{Battery, Charge, LedState, LidPolicy, Platform, StickLedConfig};
 
 pub struct Power {
     platform: Box<dyn Platform>,
     level: u8,
+    stick_led: StickLedConfig,
     closed: bool,
     timeout: Duration,
 }
@@ -15,6 +16,7 @@ impl Power {
         Power {
             platform,
             level: 0,
+            stick_led: StickLedConfig::DEFAULT,
             closed: false,
             timeout,
         }
@@ -55,6 +57,21 @@ impl Power {
         self.platform.set_led(state)
     }
 
+    pub fn has_stick_led(&self) -> bool {
+        self.platform.has_stick_led()
+    }
+
+    pub fn has_stick_led_color(&self) -> bool {
+        self.platform.has_stick_led_color()
+    }
+
+    pub fn set_stick_led(&mut self, cfg: StickLedConfig) {
+        self.stick_led = cfg;
+        if !self.closed {
+            self.platform.set_stick_led(cfg);
+        }
+    }
+
     pub fn set_rumble(&mut self, strength: u16) {
         self.platform.set_rumble(strength);
     }
@@ -91,11 +108,13 @@ impl LidPolicy for Power {
         }
         self.closed = true;
         self.platform.set_backlight(0);
+        self.platform.set_stick_led(StickLedConfig::OFF);
     }
 
     fn on_open(&mut self) {
         self.closed = false;
         self.platform.set_backlight(self.level);
+        self.platform.set_stick_led(self.stick_led);
     }
 
     fn timeout(&self) -> Duration {

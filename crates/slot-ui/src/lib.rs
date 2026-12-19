@@ -5,9 +5,10 @@ pub use about::{
 };
 mod app_pages;
 pub use app_pages::{
-    files_grid, files_rows, gallery_grid, library_grid, reader_lines, reader_page, video_osd,
-    wrap_reader, AppPage, Cover, Dialog, FileIcon, FileRow, FilesPage, GalleryPage, Glyph,
-    LibraryPage, Menu, MenuRow, MusicPage, MusicTrack, PlaytimePage, PlaytimeRow, ReaderPage, Tile,
+    files_grid, files_rows, gallery_grid, library_grid, reader_lines, reader_page, stick_led,
+    video_osd, wrap_reader, AppPage, Cover, Dialog, FileIcon, FileRow, FilesPage, GalleryPage,
+    Glyph, LibraryPage, Menu, MenuRow, MusicPage, MusicRepeat, MusicRowKind, MusicStatsSummary,
+    MusicTrack, PlaytimePage, PlaytimeRow, ReaderPage, StickLedPage, StickLedScreen, Tile,
     VideoOsd, ViewerPage, BOOKS_ACCENT, FILES_ACCENT, GALLERY_ACCENT, MANUALS_ACCENT, MUSIC_ACCENT,
     PLAYTIME_ROWS, READER_PX, READER_TEXT_W,
 };

@@ -221,6 +221,7 @@ impl Session {
     /// Takes the sticks as they stand, for `sync_pad` to hand to the game.
     pub fn set_sticks(&mut self, sticks: [i16; 4]) {
         self.sticks = sticks;
+        self.app.update_reactive_stick_led(sticks);
     }
 
     pub fn set_menu_dpad_display(&mut self, enabled: bool) {

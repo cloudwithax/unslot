@@ -128,13 +128,22 @@ if [ ! -f "$FS/etc/ssl/certs/ca-certificates.crt" ] && [ -f "$SYS/ssl/ca-certifi
 	export CURL_CA_BUNDLE="$SSL_CERT_FILE"
 fi
 
+# writable_dir DIR: true only if a file can actually be created in DIR. BusyBox's `[ -w ]`
+# checks mode bits alone and lies on a read-only ext4 root filesystem (BaseOS 1.6+).
+writable_dir() {
+	[ -d "$1" ] || return 1
+	probe="$1/.unslot-wtest.$$"
+	( : > "$probe" ) 2>/dev/null && rm -f "$probe" 2>/dev/null
+}
+
 # Root's SSH keys. A BaseOS update brings a fresh root filesystem, and an empty /root with it, but
 # keeps /data, where dropbear's host keys are; so the keys live beside those, and
 # /root/.ssh/authorized_keys, where dropbear looks, points there. Keys in a real file there join
 # the kept ones first.
 KEYS="$FS/root/.ssh/authorized_keys"
 KEPT="$FS/data/dropbear/authorized_keys"
-if [ -d "$FS/data/dropbear" ] && [ ! -L "$KEYS" ]; then
+if [ -d "$FS/data/dropbear" ] && [ ! -L "$KEYS" ] &&
+	{ writable_dir "$FS/root" || writable_dir "$FS/root/.ssh" || { [ ! -e "$FS/root" ] && writable_dir "${FS:-/}"; }; }; then
 	if [ -f "$KEYS" ]; then
 		cat "$KEPT" "$KEYS" 2> /dev/null | awk 'NF && !seen[$0]++' > "$KEPT.new" &&
 			mv -f "$KEPT.new" "$KEPT"
@@ -146,7 +155,7 @@ fi
 # link TARGET AT: AT made a link to TARGET, unless something other than a link is there.
 link() {
 	[ -e "$2" ] && [ ! -L "$2" ] && return 0
-	mkdir -p "$(dirname "$2")" && ln -sfn "$1" "$2"
+	mkdir -p "$(dirname "$2")" 2>/dev/null && ln -sfn "$1" "$2" 2>/dev/null
 }
 
 if [ -f "$SD/.unslot-port" ]; then
@@ -156,8 +165,18 @@ if [ -f "$SD/.unslot-port" ]; then
 	if [ -f "$port" ]; then
 		case "$port" in
 		"$SD/Ports/"*)
-			link "$SYS/PortMaster" "$FS/opt/tools/PortMaster"
-			link "$SD/Ports" "$FS/roms/ports"
+			link "$SYS/PortMaster" "$FS/opt/tools/PortMaster" || true
+			link "$SD/Ports" "$FS/roms/ports" || true
+			# When / is read-only (BaseOS 1.6+), /opt/tools/PortMaster and /roms/ports cannot
+			# be created; PortMaster scripts also check $XDG_DATA_HOME/PortMaster, and
+			# control.txt uses $UNSLOT_PORT_DIR so /$directory/ports resolves through tmpfs.
+			export XDG_DATA_HOME="$SYS"
+			if [ -d "$FS/roms/ports" ]; then
+				export UNSLOT_PORT_DIR="roms"
+			else
+				mkdir -p /tmp/unslot-roms && ln -sfn "$SD/Ports" /tmp/unslot-roms/ports
+				export UNSLOT_PORT_DIR="tmp/unslot-roms"
+			fi
 			# Ensure PortMaster helpers stay executable on ext4 cards even if copied or
 			# unpacked without Unix modes.
 			for bin in "$SYS/bin"/* "$SYS/libexec"/* "$SYS/python3/bin"/* \
@@ -172,20 +191,21 @@ if [ -f "$SD/.unslot-port" ]; then
 				"$SYS/PortMaster/runtimes/love_11.5/love.aarch64"; do
 				[ -f "$bin" ] && [ ! -x "$bin" ] && chmod 755 "$bin" 2>/dev/null || true
 			done
-			# BaseOS init leaves HOME=/, which makes ports mount at //mono and //.config.
-			if [ -z "${HOME:-}" ] || [ "$HOME" = "/" ]; then
-				if [ -d "$FS/root" ] && [ -w "$FS/root" ]; then
+			# BaseOS init leaves HOME=/ (or /root on a read-only rootfs), which breaks ports
+			# that create $HOME/mono or bind-mount $HOME/.config/*.
+			if [ -z "${HOME:-}" ] || [ "$HOME" = "/" ] || ! writable_dir "$HOME"; then
+				if writable_dir "$FS/root"; then
 					export HOME="$FS/root"
 				else
 					mkdir -p /tmp/unslot-home && export HOME=/tmp/unslot-home
 				fi
 			fi
-			[ -e "$FS/bin/bash" ] || link "$SYS/bin/bash" "$FS/bin/bash"
-			[ -e "$FS/usr/bin/python3" ] || [ ! -f "$SYS/bin/python3" ] || link "$SYS/bin/python3" "$FS/usr/bin/python3"
-			[ -e "$FS/usr/bin/python" ] || [ ! -f "$SYS/bin/python" ] || link "$SYS/bin/python" "$FS/usr/bin/python"
-			[ -e "$FS/dev/fd" ] || link /proc/self/fd "$FS/dev/fd"
+			[ -e "$FS/bin/bash" ] || link "$SYS/bin/bash" "$FS/bin/bash" || true
+			[ -e "$FS/usr/bin/python3" ] || [ ! -f "$SYS/bin/python3" ] || link "$SYS/bin/python3" "$FS/usr/bin/python3" || true
+			[ -e "$FS/usr/bin/python" ] || [ ! -f "$SYS/bin/python" ] || link "$SYS/bin/python" "$FS/usr/bin/python" || true
+			[ -e "$FS/dev/fd" ] || link /proc/self/fd "$FS/dev/fd" || true
 			for i in 0:stdin 1:stdout 2:stderr; do
-				[ -e "$FS/dev/${i#*:}" ] || link "/proc/self/fd/${i%%:*}" "$FS/dev/${i#*:}"
+				[ -e "$FS/dev/${i#*:}" ] || link "/proc/self/fd/${i%%:*}" "$FS/dev/${i#*:}" || true
 			done
 			export PATH="$SYS/bin:$PATH"
 			portmaster=1

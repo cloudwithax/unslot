@@ -1,5 +1,14 @@
 # Changelog
 
+## v2.21.0
+
+- **BaseOS 1.6.0 compatibility (PortMaster & deferred Wi-Fi)**: `launch_frontend.sh` and `PortMaster/control.txt` now probe real writeability on read-only root filesystems (instead of BusyBox `[ -w ]`), route PortMaster through `$XDG_DATA_HOME` and `/tmp/unslot-roms/ports -> $SD/Ports`, and fall back `HOME` to `/tmp/unslot-home` when `/root` is read-only (fixing ports like Stardew Valley that create `$HOME/mono`). `slotwifi.sh` now waits up to 20 s for `wlan0` so cold-boot Wi-Fi connects cleanly alongside BaseOS 1.6.0's deferred `8821cs.ko` load.
+- **Stick LED controls, visual color picker & custom cycle editor**: added **Stick LED** controls under Settings → General for Anbernic H700 devices with RGB stick rings (RG CubeXX, RG40XX H, RG40XX V) and TrimUI A133P devices (Brick, Brick Pro, Smart Pro), including **Rainbow**, **Cycle**, **Solid**, **Breath**, **Pulse**, **Reactive** (smooth per-LED directional wave following each thumbstick), and **Custom Cycle** modes. Press **A** on **Stick LED Color** for a live HSV color picker with glowing ring preview, or open **Stick LED Sequence** under **Custom Cycle** to add, edit, reorder, and remove 2–8 color stops.
+- **Music Player overhaul**: cached ID3/Vorbis/FLAC tag indexer for large libraries, Likes, custom and `.m3u`/`.m3u8` Playlists, Shuffle & Repeat (Off/All/One), Play Next / Add to Queue, Last.fm-style listening Stats (All time / 30d / 7d top artists, tracks, albums & play counts), library Search, and crisp SDF vector transport icons.
+- **RetroAchievements fix on GBA/NES**: disabled `rc_client` background memory reads and deferred `cheevos.idle()` until core memory is mapped so achievements are no longer falsely disabled as invalid addresses on GBA/NES.
+- **Top-level in-game Cheats menu & native sub-page layout**: promoted **Cheats** directly into the top-level in-game Menu (with **X** All Off, active count, Up/Down hold repeat, and a clear path/upload guide when no `.cht` file is present for the game), and fixed in-game sub-pages (`Cheats`, `Controls`, `Save Backups`, `Shader Parameters`, `Cast`, `Core Options`) to keep native panel resolution (`720×720` on RG CubeXX) instead of letterboxing to `720×480`.
+- **TrimUI A133P polish**: hid the BaseOS-only **Boot Logo** setting on `a133p` builds.
+
 ## v2.20.0
 
 - **Cart Studio & inline search**: onboard Cart Studio across all 56 systems lets you switch between ScreenScraper cart renders and custom-coloured shells, finishes and labels, browse by carousel/list/grid, filter live with an inline keyboard drawer (`X`), and see clear error messages when ScreenScraper or libretro-thumbnails fail to find art.

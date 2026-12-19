@@ -6,7 +6,8 @@ use std::path::PathBuf;
 use slot_ui::{
     files_grid, files_rows, gallery_grid, library_grid, video_osd, AppPage, ButtonLegend, Dialog,
     FileIcon, FileRow, FilesPage, GalleryPage, Legend, LibraryPage, Menu, MenuRow, MusicPage,
-    MusicTrack, ReaderPage, Tile, VideoOsd, ViewerPage, BOOKS_ACCENT, MANUALS_ACCENT,
+    MusicRepeat, MusicRowKind, MusicStatsSummary, MusicTrack, ReaderPage, StickLedPage,
+    StickLedScreen, Tile, VideoOsd, ViewerPage, BOOKS_ACCENT, MANUALS_ACCENT,
 };
 
 const SIZES: [(u32, u32); 3] = [(720, 480), (720, 720), (720, 540)];
@@ -221,6 +222,18 @@ fn pages() -> Vec<(&'static str, AppPage)> {
         total: Some(201),
         loaded: true,
         paused: false,
+        shuffle: true,
+        liked: true,
+        tabs: vec![
+            "All".into(),
+            "Artists".into(),
+            "Albums".into(),
+            "Liked".into(),
+            "Playlists".into(),
+            "Queue".into(),
+            "Stats".into(),
+        ],
+        tab: 0,
         heading: "All songs".into(),
         tracks: (1..=14)
             .map(|i| MusicTrack {
@@ -230,6 +243,8 @@ fn pages() -> Vec<(&'static str, AppPage)> {
                 } else {
                     String::new()
                 },
+                liked: i % 3 == 0,
+                ..Default::default()
             })
             .collect(),
         now: Some(2),
@@ -241,7 +256,10 @@ fn pages() -> Vec<(&'static str, AppPage)> {
             (ButtonLegend::A, "Play"),
             (ButtonLegend::X, "Pause"),
             (ButtonLegend::Y, "Stop"),
+            (ButtonLegend::Select, "Like"),
+            (ButtonLegend::Start, "More"),
         ]),
+        ..Default::default()
     };
     let mut manuals = library.clone();
     manuals.title = "Manuals".into();
@@ -254,11 +272,162 @@ fn pages() -> Vec<(&'static str, AppPage)> {
             ..tile(n, FileIcon::Folder, None)
         })
         .collect();
+    let mut music_playlists = music.clone();
+    music_playlists.tab = 4;
+    music_playlists.repeat = MusicRepeat::All;
+    music_playlists.heading = "Playlists".into();
+    music_playlists.now = None;
+    music_playlists.cursor = 1;
+    music_playlists.tracks = vec![
+        MusicTrack {
+            name: "New playlist…".into(),
+            album: String::new(),
+            kind: MusicRowKind::Action,
+            ..Default::default()
+        },
+        MusicTrack {
+            name: "Late Night Drives".into(),
+            album: "24 songs".into(),
+            kind: MusicRowKind::Playlist,
+            ..Default::default()
+        },
+        MusicTrack {
+            name: "Boss Themes".into(),
+            album: "18 songs".into(),
+            kind: MusicRowKind::Playlist,
+            ..Default::default()
+        },
+        MusicTrack {
+            name: "Chill VGM".into(),
+            album: "41 songs".into(),
+            kind: MusicRowKind::Playlist,
+            ..Default::default()
+        },
+    ];
+
+    let mut music_stats = music.clone();
+    music_stats.tab = 6;
+    music_stats.back = Some("Stats".into());
+    music_stats.heading = "Top Artists · All time".into();
+    music_stats.now = None;
+    music_stats.cursor = 0;
+    music_stats.stats_header = Some(MusicStatsSummary {
+        window: "All time".into(),
+        plays: "342".into(),
+        time: "18h 24m".into(),
+        artists: "29".into(),
+        tracks: "148".into(),
+    });
+    music_stats.tracks = vec![
+        MusicTrack {
+            name: "Masato Nakamura".into(),
+            album: "3h 40m · 68 plays".into(),
+            kind: MusicRowKind::Stat,
+            bar: 1.0,
+            ..Default::default()
+        },
+        MusicTrack {
+            name: "Yuzo Koshiro".into(),
+            album: "2h 55m · 54 plays".into(),
+            kind: MusicRowKind::Stat,
+            bar: 0.79,
+            ..Default::default()
+        },
+        MusicTrack {
+            name: "Nobuo Uematsu".into(),
+            album: "2h 12m · 41 plays".into(),
+            kind: MusicRowKind::Stat,
+            bar: 0.60,
+            ..Default::default()
+        },
+        MusicTrack {
+            name: "Koji Kondo".into(),
+            album: "1h 38m · 32 plays".into(),
+            kind: MusicRowKind::Stat,
+            bar: 0.47,
+            ..Default::default()
+        },
+        MusicTrack {
+            name: "David Wise".into(),
+            album: "1h 10m · 24 plays".into(),
+            kind: MusicRowKind::Stat,
+            bar: 0.35,
+            ..Default::default()
+        },
+    ];
+
+    let mut music_menu = music.clone();
+    music_menu.repeat = MusicRepeat::One;
+    music_menu.menu = Some(Menu {
+        title: "Music".into(),
+        rows: vec![
+            MenuRow {
+                label: "Unlike".into(),
+                danger: false,
+            },
+            MenuRow {
+                label: "Add to playlist…".into(),
+                danger: false,
+            },
+            MenuRow {
+                label: "Play next".into(),
+                danger: false,
+            },
+            MenuRow {
+                label: "Shuffle: On".into(),
+                danger: false,
+            },
+            MenuRow {
+                label: "Repeat: One".into(),
+                danger: false,
+            },
+            MenuRow {
+                label: "Search library…".into(),
+                danger: false,
+            },
+        ],
+        cursor: 1,
+    });
+
     let mut no_music = music.clone();
     no_music.loaded = false;
     no_music.tracks.clear();
     no_music.now = None;
     no_music.status = "Put music in Music on the card".into();
+    let stick_led_picker = StickLedPage {
+        back: Some("Settings".into()),
+        screen: StickLedScreen::Picker {
+            heading: "Stick LED Color".into(),
+            hue: 280,
+            sat: 85,
+            val: 100,
+            cursor: 0,
+        },
+        legends: legends(&[
+            (ButtonLegend::A, "Save"),
+            (ButtonLegend::Left, "Adjust"),
+            (ButtonLegend::L1, "Fast"),
+            (ButtonLegend::B, "Cancel"),
+        ]),
+    };
+    let stick_led_sequence = StickLedPage {
+        back: Some("Settings".into()),
+        screen: StickLedScreen::Sequence {
+            stops: vec![
+                [0x00, 0xE5, 0xFF],
+                [0x9B, 0x3C, 0xFF],
+                [0xFF, 0x2E, 0x97],
+                [0xFF, 0x7A, 0x1A],
+            ],
+            cursor: 1,
+        },
+        legends: legends(&[
+            (ButtonLegend::A, "Edit"),
+            (ButtonLegend::X, "Remove"),
+            (ButtonLegend::L1, "Move"),
+            (ButtonLegend::B, "Done"),
+        ]),
+    };
     vec![
         ("files", AppPage::Files(files())),
         ("files_sub", AppPage::Files(sub)),
@@ -275,7 +444,12 @@ fn pages() -> Vec<(&'static str, AppPage)> {
         ("reader", AppPage::Reader(reader)),
         ("reader_pdf", AppPage::Reader(pdf)),
         ("music", AppPage::Music(music)),
+        ("music_playlists", AppPage::Music(music_playlists)),
+        ("music_stats", AppPage::Music(music_stats)),
+        ("music_menu", AppPage::Music(music_menu)),
         ("music_empty", AppPage::Music(no_music)),
+        ("stick_led_picker", AppPage::StickLed(stick_led_picker)),
+        ("stick_led_sequence", AppPage::StickLed(stick_led_sequence)),
     ]
 }
 
