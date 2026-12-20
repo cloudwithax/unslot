@@ -13,6 +13,23 @@ for so in "$out"/System/*_libretro.so; do
   file "$so" | grep -q aarch64
 done
 test "$(ls "$out"/System/*_libretro.so | wc -l)" -ge 47
+# BaseOS is built on Ubuntu 22.04 (glibc 2.35, GCC 11/12 libstdc++ GLIBCXX_3.4.30);
+# nothing slot or its emulators run on may require newer symbols.
+newest() {
+  { objdump -T "$1" 2>/dev/null | grep -o "$2_[0-9.]*" || true; } |
+    sed "s/$2_//" | sort -uV | tail -n 1
+}
+fits() { [ -z "$1" ] || [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -n 1)" = "$2" ]; }
+for f in "$out"/System/slot "$out"/System/*_libretro.so "$out"/System/libslotcast.so \
+  "$out"/System/lib/*.so* "$out"/System/drastic/drastic "$out"/System/drastic/libs/*.so* \
+  "$out"/System/ppsspp/PPSSPPSDL "$out"/System/ppsspp/libs/*.so* \
+  "$out"/System/pico8/*.so "$out"/System/bin/mutool "$out"/System/bin/ffmpeg; do
+  test -f "$f"
+  v="$(newest "$f" GLIBC)"
+  fits "$v" 2.35 || { echo "$f needs glibc $v, newer than BaseOS's 2.35" >&2; exit 1; }
+  vx="$(newest "$f" GLIBCXX)"
+  fits "$vx" 3.4.30 || { echo "$f needs GLIBCXX $vx, newer than BaseOS's 3.4.30" >&2; exit 1; }
+done
 # The GPU cores are built for GLES; one linking desktop GL would not load on BaseOS.
 for c in parallel_n64 nodosumi flycast vecx; do
   ! readelf -d "$out/System/${c}_libretro.so" | grep -q 'libGL\.so\|libOpenGL\|libGLX'

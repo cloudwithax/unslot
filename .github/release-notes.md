@@ -1,10 +1,6 @@
 ## Changes
 
-- **BaseOS 1.6.0 Compatibility**: fixed PortMaster on BaseOS 1.6.0's read-only root filesystem (using `$XDG_DATA_HOME`, `/tmp/unslot-roms/ports`, and writable `$HOME` fallback for ports like Stardew Valley) and extended `slotwifi.sh`'s interface wait so cold-boot Wi-Fi connects cleanly with BaseOS 1.6.0's deferred driver load. *(Note: password SSH works normally; SSH key-only auth via `/root/.ssh/authorized_keys` is an upstream BaseOS 1.6.0 RO-rootfs limitation.)*
-- **Stick LED Controls, Visual Color Picker & Custom Cycle**: full RGB stick ring control under Settings → General for Anbernic H700 (RG CubeXX, RG40XX H/V) and TrimUI A133P handhelds with **Rainbow**, **Cycle**, **Solid**, **Breath**, **Pulse**, directional-wave **Reactive**, and **Custom Cycle** modes, plus a live HSV **Color Picker** and 2–8 stop **Sequence Editor**.
-- **Music Player Overhaul**: fast cached tag indexing for large libraries, Likes, Playlists (including `.m3u`/`.m3u8`), Shuffle/Repeat, live queueing, Last.fm-style listening Stats, library Search, and crisp vector transport icons.
-- **RetroAchievements GBA/NES Fix**: deferred achievement idle ticks until core memory is mapped and disabled background memory reads so GBA/NES achievements no longer fail with invalid memory address errors.
-- **Top-Level In-Game Cheats Menu & Square-Panel Layout Fix**: promoted **Cheats** right into the top-level in-game Menu (with **X** All Off and clear setup instructions when no `.cht` file is present), fixed in-game sub-pages to render at full native resolution (`720×720` on RG CubeXX), and hid the BaseOS-only **Boot Logo** option on TrimUI A133P.
+- **H700 Bundled Cores Hotfix (GLIBC 2.38/2.39)**: fixed 22 bundled libretro cores (`snes9x`, `pcsx_rearmed`, `fbneo`, `mame2003_plus`, `picodrive`, `stella2014`, `handy`, `gearsystem`, `gearcoleco`, `gw`, `a5200`, `bluemsx`, `dosbox_pure`, `mednafen_pcfx`, `mednafen_supergrafx`, `mednafen_vb`, `neocd`, `puae2021`, `px68k`, `retro8`, `scummvm`, `tic80`) that failed to launch on H700 BaseOS (glibc 2.35) in v2.21.0 after libretro's buildbot upgraded to GLIBC 2.38/2.39. H700 builds now bundle unslot's pinned Cortex-A53 glibc 2.23 core builds and enforce the BaseOS glibc/libstdc++ ceiling in `tools/release/check-h700.sh`.
 
 The full list is in [CHANGELOG.md](https://github.com/cloudwithax/unslot/blob/$TAG/CHANGELOG.md).
 

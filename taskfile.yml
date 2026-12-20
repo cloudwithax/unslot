@@ -5,7 +5,8 @@ vars:
   GPSP_HOST: vendor/gpsp_libretro.dylib
   MGBA_COMMIT: e31759b24e7a4e3899285ff720d7b573ac328ae7
   GPSP_COMMIT: 7b2dd37394e2822110cacef321e9bb291a305b77
-  # The cores past the Game Boy family, fetched prebuilt from the libretro buildbot.
+  # The cores past the Game Boy family, fetched from the repo's a133p-cores release (pinned
+  # sources built for Cortex-A53 against glibc 2.23; libretro's buildbot upgraded to glibc 2.38+).
   FETCHED: >-
     fceumm snes9x genesis_plus_gx mednafen_pce_fast race mednafen_wswan handy pcsx_rearmed fbneo
     mame2003_plus neocd mednafen_vb pokemini gw picodrive gearsystem
@@ -297,10 +298,12 @@ tasks:
 
   core:fetch:
     desc: >-
-      Fetch the aarch64 linux builds of the cores slot does not build itself from the libretro
-      buildbot, and note where, when and at what hash each came in vendor/cores.manifest
+      Fetch the aarch64 linux builds of the cores slot does not build itself from the repo's
+      a133p-cores release (pinned sources built for Cortex-A53 against glibc 2.23), strip debug
+      symbols, verify their glibc floor, and note each in vendor/cores.manifest
     status:
       - test -f vendor/cores.manifest
+      - grep -q 'a133p-cores' vendor/cores.manifest
       - for c in {{.FETCHED}}; do test -f "vendor/${c}_libretro.so" || exit 1; done
     cmds:
       - |
@@ -308,15 +311,39 @@ tasks:
         mkdir -p vendor
         tmp="$(mktemp -d)"
         trap 'rm -rf "$tmp"' EXIT
+        base="https://github.com/cloudwithax/unslot/releases/download/a133p-cores"
+        url="$base/a133p-cores.tar.gz"
+        curl -fsSL -o "$tmp/a133p-cores.tar.gz.sha256" "$base/a133p-cores.tar.gz.sha256"
+        curl -fsSL -o "$tmp/a133p-cores.tar.gz" "$url"
+        (cd "$tmp" && sha256sum -c a133p-cores.tar.gz.sha256)
+        tar -xzf "$tmp/a133p-cores.tar.gz" -C "$tmp" cores/
+        if [ "$(uname -s)-$(uname -m)" = "Linux-aarch64" ]; then
+          strip_bin="${STRIP:-strip}"
+        elif command -v aarch64-linux-gnu-strip >/dev/null 2>&1; then
+          strip_bin="aarch64-linux-gnu-strip"
+        elif command -v llvm-strip >/dev/null 2>&1; then
+          strip_bin="llvm-strip"
+        else
+          echo "need aarch64-linux-gnu-strip or llvm-strip" >&2
+          exit 1
+        fi
         : > "$tmp/manifest"
         for c in {{.FETCHED}}; do
-          url="https://buildbot.libretro.com/nightly/linux/aarch64/latest/${c}_libretro.so.zip"
-          curl -fsSL -o "$tmp/$c.zip" "$url"
-          unzip -o -q "$tmp/$c.zip" -d "$tmp"
-          file "$tmp/${c}_libretro.so" | grep -q aarch64
-          mv "$tmp/${c}_libretro.so" vendor/
+          so="$tmp/cores/${c}_libretro.so"
+          test -f "$so" || { echo "missing ${c}_libretro.so in a133p-cores.tar.gz" >&2; exit 1; }
+          file "$so" | grep -q aarch64
+          "$strip_bin" --strip-unneeded "$so"
+          v="$({ objdump -T "$so" 2>/dev/null | grep -o 'GLIBC_[0-9.]*' || true; } | sed 's/GLIBC_//' | sort -uV | tail -n 1)"
+          if [ -n "$v" ] && [ "$(printf '%s\n2.35\n' "$v" | sort -V | tail -n 1)" != "2.35" ]; then
+            echo "${c}_libretro.so needs glibc $v, newer than BaseOS's 2.35" >&2
+            exit 1
+          fi
+          mv "$so" "vendor/${c}_libretro.so"
           sum="$(sha256sum "vendor/${c}_libretro.so" | cut -d' ' -f1)"
-          echo "$c $sum $(date -u +%Y-%m-%d) $url" >> "$tmp/manifest"
+          meta="$tmp/cores/${c}_libretro.so.meta"
+          repo="$(grep '^repo=' "$meta" 2>/dev/null | cut -d= -f2 || true)"
+          commit="$(grep '^commit=' "$meta" 2>/dev/null | cut -d= -f2 || true)"
+          echo "$c $sum $(date -u +%Y-%m-%d) $url${repo:+ $repo@$commit}" >> "$tmp/manifest"
         done
         mv "$tmp/manifest" vendor/cores.manifest
         echo "fetched {{.FETCHED}}"
@@ -468,7 +495,7 @@ tasks:
       GID: {sh: id -g}
 
   core:fetch:update:
-    desc: Re-fetch the buildbot cores even if every one is already in vendor/
+    desc: Re-fetch the bundled cores from a133p-cores even if every one is already in vendor/
     cmds:
       - rm -f vendor/cores.manifest
       - task: core:fetch

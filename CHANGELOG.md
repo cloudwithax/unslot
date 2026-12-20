@@ -1,5 +1,9 @@
 # Changelog
 
+## v2.21.1
+
+- **H700 bundled cores glibc compatibility fix**: replaced the 22 bundled libretro cores (`snes9x`, `pcsx_rearmed`, `fbneo`, `mame2003_plus`, `picodrive`, `stella2014`, `handy`, `gearsystem`, `gearcoleco`, `gw`, `a5200`, `bluemsx`, `dosbox_pure`, `mednafen_pcfx`, `mednafen_supergrafx`, `mednafen_vb`, `neocd`, `puae2021`, `px68k`, `retro8`, `scummvm`, `tic80`) that libretro's buildbot shipped against GLIBC 2.38/2.39 in v2.21.0 (which failed to load on BaseOS's glibc 2.35). `core:fetch` now pulls all 41 bundled cores from unslot's pinned Cortex-A53 `a133p-cores` release (compiled against glibc 2.23 with static libc++), and `tools/release/check-h700.sh` and `tools/cores/mirror.sh` now enforce BaseOS's glibc 2.35 / `GLIBCXX_3.4.30` ceiling before anything can ship.
+
 ## v2.21.0
 
 - **BaseOS 1.6.0 compatibility (PortMaster & deferred Wi-Fi)**: `launch_frontend.sh` and `PortMaster/control.txt` now probe real writeability on read-only root filesystems (instead of BusyBox `[ -w ]`), route PortMaster through `$XDG_DATA_HOME` and `/tmp/unslot-roms/ports -> $SD/Ports`, and fall back `HOME` to `/tmp/unslot-home` when `/root` is read-only (fixing ports like Stardew Valley that create `$HOME/mono`). `slotwifi.sh` now waits up to 20 s for `wlan0` so cold-boot Wi-Fi connects cleanly alongside BaseOS 1.6.0's deferred `8821cs.ko` load.
