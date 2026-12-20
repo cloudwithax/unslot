@@ -107,8 +107,10 @@ E2FS_VERSION=1.47.2
 E2FS_SHA256=08242e64ca0e8194d9c1caad49762b19209a06318199b63ce74ae4ef2d74e63c
 resize2fs="$CACHE/resize2fs-$E2FS_VERSION"
 if [ ! -f "$resize2fs" ]; then
-	curl -fsSL -o "$work/e2fsprogs.tar.xz" \
-		"https://mirrors.edge.kernel.org/pub/linux/kernel/people/tytso/e2fsprogs/v$E2FS_VERSION/e2fsprogs-$E2FS_VERSION.tar.xz"
+	curl -fsSL --retry 3 --retry-all-errors --connect-timeout 20 -o "$work/e2fsprogs.tar.xz" \
+		"https://www.kernel.org/pub/linux/kernel/people/tytso/e2fsprogs/v$E2FS_VERSION/e2fsprogs-$E2FS_VERSION.tar.xz" ||
+		curl -fsSL --retry 3 --retry-all-errors --connect-timeout 20 -o "$work/e2fsprogs.tar.xz" \
+			"https://mirrors.edge.kernel.org/pub/linux/kernel/people/tytso/e2fsprogs/v$E2FS_VERSION/e2fsprogs-$E2FS_VERSION.tar.xz"
 	echo "$E2FS_SHA256  $work/e2fsprogs.tar.xz" | sha256sum -c - > /dev/null
 	tar -xf "$work/e2fsprogs.tar.xz" -C "$work"
 	(cd "$work/e2fsprogs-$E2FS_VERSION" &&
