@@ -85,7 +85,7 @@ pub use clock::{
     Field,
 };
 pub use draw::{shift_down, Canvas, Draw, Layout, TexId, OUT_H, OUT_W};
-pub use footer::{draw_corners, draw_footer, Printed, FOOTER_Y};
+pub use footer::{dev_tape_face, draw_corners, draw_dev_tape, draw_footer, Printed, FOOTER_Y};
 pub use hud::{
     badge_at, ff_badge, footer_ink, FfState, Hud, HudKind, LinkBadge, Millis, ALARM_BAND_H,
     HUD_ICON_PX, HUD_INK, HUD_MS, LINK_HOST_INK, LINK_JOIN_INK, PLATE_H,

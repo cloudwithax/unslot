@@ -231,11 +231,7 @@ fn turning_recents_on_and_off_in_the_menu_saves_and_adds_and_removes_the_shelf()
 fn a_one_game_card_is_still_a_one_game_card_with_recents_on() {
     let d = tmp_root_with_carts(&["Emerald"]);
     let mut a = play(d.path(), "Emerald", true);
-    a.apply(Action::Eject);
-    settle(&mut a);
-    assert!(
-        matches!(a.phase(), Phase::Playing { .. }),
-        "the lone cart came out: {:?}",
-        a.phase()
-    );
+    assert!(a.single_cart());
+    eject(&mut a);
+    assert!(matches!(a.phase(), Phase::Shelf), "{:?}", a.phase());
 }

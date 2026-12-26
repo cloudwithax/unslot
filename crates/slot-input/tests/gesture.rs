@@ -533,6 +533,16 @@ fn x_under_select_opens_the_core_options() {
 }
 
 #[test]
+fn x_under_select_goes_to_a_game_with_a_menu_of_its_own() {
+    let mut g = Gestures::new();
+    g.set_game_menu_chord(true);
+    assert!(g.feed(Down(Select), 0).is_empty());
+    assert_eq!(g.feed(Down(X), 10), vec![GbaDown(Select), GbaDown(X)]);
+    assert_eq!(g.feed(Up(X), 100), vec![GbaUp(X)]);
+    assert_eq!(g.feed(Up(Select), 120), vec![GbaUp(Select)]);
+}
+
+#[test]
 fn start_under_select_toggles_the_dpad_as_the_left_stick() {
     let mut g = Gestures::new();
     assert!(g.feed(Down(Select), 0).is_empty());

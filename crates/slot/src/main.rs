@@ -14,14 +14,14 @@ fn main() {
             slot::root::ensure(std::path::Path::new(&dir));
             return;
         }
-        // For System/launch_frontend.sh: checks an update pack is unslot's and writes the zip
-        // inside it to OUT, printing its version, or says why not and fails.
+        // For System/launch_frontend.sh: checks an update pack is unslot's, or the one
+        // fetched from the custom update server, and writes the zip inside it to OUT, printing its version, or says why not and fails.
         Some("--unpack-pak") => {
             let (Some(pak), Some(out)) = (args.next(), args.next()) else {
                 eprintln!("slot: --unpack-pak needs a pack and where to put its zip");
                 std::process::exit(2);
             };
-            let unpacked = slot::pak::unpack(
+            let unpacked = slot::update::unpack(
                 std::path::Path::new(&pak),
                 std::path::Path::new(&out),
                 &slot::pak::RELEASE_KEY,
@@ -33,6 +33,29 @@ fn main() {
                     std::process::exit(1);
                 }
             }
+            return;
+        }
+        // For System/launch_frontend.sh: looks for a shelf OS image for this handheld at ROOT and
+        // writes its migrator to OUT, printing the payload's offset and size and the image's path.
+        Some("--os-image") => {
+            let (Some(root), Some(out)) = (args.next(), args.next()) else {
+                eprintln!("slot: --os-image needs the card's root and where to put the migrator");
+                std::process::exit(2);
+            };
+            let ready = slot::baseos::var("BASEOS_TARGET").and_then(|target| {
+                slot::os_image::prepare(
+                    std::path::Path::new(&root),
+                    std::path::Path::new(&out),
+                    &target,
+                    &slot::pak::RELEASE_KEY,
+                )
+            });
+            let Some(ready) = ready else {
+                std::process::exit(1);
+            };
+            println!("{}", ready.payload_at);
+            println!("{}", ready.payload_size);
+            println!("{}", ready.image.display());
             return;
         }
         // For System/launch_frontend.sh on a firmware with no unzip: the entries of ZIP under
@@ -61,6 +84,11 @@ fn main() {
                 std::path::Path::new(&root),
                 std::path::Path::new(&rom),
             ));
+        }
+        // For System/browser/launch.sh: the browser, with the volume keys kept by slot.
+        Some("--browser") => {
+            let root = std::env::var_os("SLOT_ROOT").unwrap_or_else(|| "/mnt/sdcard".into());
+            std::process::exit(slot::browser::run(std::path::Path::new(&root)));
         }
         // Owns a port process and its volume keys, restoring the mixer before slot restarts.
         Some("--port-volume") => {

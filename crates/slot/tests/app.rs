@@ -714,6 +714,21 @@ fn the_shoulders_belong_to_the_game_while_one_is_playing() {
 }
 
 #[test]
+fn a_ds_game_gets_its_shoulders_and_select_with_x() {
+    let mut a = app_with_platforms(&[(Platform::Nds, "Mario 64 DS")]);
+    assert!(!a.game_menu_chord(), "the shelf lost Select + X");
+    a.apply(Action::Insert);
+    a.on_core_ready();
+    for _ in 0..120 {
+        a.update(1.0 / 60.0);
+    }
+    assert!(matches!(a.phase(), Phase::Playing { .. }));
+    a.set_platform(Platform::Nds);
+    assert!(a.taken_buttons().is_empty(), "slot kept L and R");
+    assert!(a.game_menu_chord(), "DraStic's menu cannot be opened");
+}
+
+#[test]
 fn a_held_direction_does_not_follow_the_shelf_it_was_pressed_on() {
     let mut a = app_with_platforms(&[
         (Platform::Gba, "Aaa"),

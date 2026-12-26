@@ -5,7 +5,7 @@
   <img src="assets/brand/unslot-light.svg" width="420" height="200" alt="unslot.">
 </picture>
 
-**The only fully featured skeuomorphic frontend for [BaseOS](https://github.com/pvaibhav/BaseOS), tailored to your RG XX series handheld.**
+**The only fully featured skeuomorphic frontend for [BaseOS](https://github.com/cloudwithax/BaseOS), tailored to your RG XX series handheld.**
 
 
 
@@ -42,6 +42,7 @@
 - **Bezels** for every system, with R. Savant's H700 overlay pack built in, and **custom shaders** from RetroArch `.glsl` files.
 - **Stick LEDs:** full RGB thumbstick ring controls under Settings → General for Anbernic H700 (RG CubeXX, RG40XX H/V) and TrimUI A133P handhelds, with Rainbow, Cycle, Solid, Breath, Pulse, directional-wave Reactive, and Custom Cycle modes, plus a live visual HSV **Color Picker** and 2–8 stop **Sequence Editor**.
 - **Apps:** Files, Books, Manuals, Gallery and Music (with cached tag indexing, Likes, Playlists including `.m3u`/`.m3u8`, Shuffle/Repeat, Queue, Search and Last.fm-style listening Stats) on their own shelf, and PortMaster-style ports in `Ports` on theirs, as discs.
+- **Browser:** a web browser made for the handheld, on the Apps shelf (H700 only). The address bar stays on screen, the D-pad or stick moves the pointer to it or around the page, and the keyboard docks under the page. Bookmarks and recent pages are on its start page. The engine is [Servo](https://servo.org), by way of [RetSurf](https://github.com/mxmgorin/retsurf). Its source is at [cloudwithax/unslot-browser](https://github.com/cloudwithax/unslot-browser).
 - **Cast to a TV** over Wi-Fi, to a Chromecast or Google TV, or to a Miracast TV over Wi-Fi Direct.
 - **Controls:** remap the game's buttons for every game, for one system or for one game, and use the D-pad as the left stick on handhelds without one.
 - **Upload from Phone:** scan a code to send the card any file or folder, a wallpaper or a bezel from a phone or computer on the same Wi-Fi. Sort for Me puts games on their shelves and music, books, pictures and videos where their apps read; or pick any folder on the card.
@@ -52,11 +53,20 @@ Everything slot does is still here: the carts, the shelves, the link cable, the 
 
 ## Apps, artwork and screen effects
 
-The **Apps** shelf contains Files, Books, Manuals, Gallery and Music, and the **Ports** shelf the
+The **Apps** shelf contains Files, Books, Manuals, Gallery, Music and, on H700 handhelds, Browser, and the **Ports** shelf the
 ports in `Ports`, each a disc with its label from `Labels/PORTS`. Each opens directly from its cart and returns to the shelf with B. Books reads text, EPUBs and PDFs and
 keeps your page; Gallery shows the pictures in `Pictures`, and videos play there with L1 and R1
 skipping ten seconds; Music indexes large libraries with cached tags, Likes, custom and `.m3u`/`.m3u8` Playlists, Shuffle/Repeat, live queueing, Search and Last.fm-style Stats, plays on with its page closed, and holds while a game runs. PDF reading
 and video playback use the bundled `System/bin/mutool` and `System/bin/ffmpeg`.
+
+Browser runs with unslot closed, as a port does. The D-pad or left stick moves the
+pointer and A clicks, on the page and on the bar above it: back, forward, the address, reload, the
+star that bookmarks the page, tabs and the menu. The right stick scrolls, L2 and R2 go a screen up
+or down, L1 and R1 change tabs, B goes back, X takes an address from anywhere and Y reloads, or on
+the start page removes the bookmark under the pointer. Start or Menu has the rest, Quit among them.
+Sites are asked for their mobile pages, which are lighter; Settings has the desktop ones. Downloads
+go in `Downloads`.
+Bookmarks, history and sign-ins are in `Config/browser`, which the phone page's backup leaves out.
 
 Ports run with unslot closed, which comes back when they end. Ports from
 [PortMaster](https://portmaster.games) run as they are: put the port's `.sh` and its folder in
@@ -180,9 +190,15 @@ unslot runs on BaseOS, so it needs BaseOS on the card in TF1 first.
 
 **New card.** Flash the release's `unslot-<version>-<model>.img.zip` for your model to TF1: it is BaseOS with unslot already on it. Boot it once and it grows to fill the card. Its unslot space is ext4, which a reset mid-write cannot corrupt but Windows and macOS cannot open, so add games over File sharing or Syncthing. Or flash your model's BaseOS image yourself, boot it once, and copy the contents of a release's `unslot-<version>` folder onto its `BASEOS` volume (or onto a card in TF2), add games and restart.
 
-**Already running unslot?** Settings → Online → Updates downloads the new release's `unslot-<version>.pak` and installs it when you restart. Or copy the `.pak` to the root of the card yourself and restart with the power connected. `System/` is replaced, and your games, saves, labels and settings stay.
+**Already running unslot?** Settings → Online → Updates downloads the new release's `unslot-<version>.pak` and installs it when you restart. From 2.21.1 or earlier, do not restart: once it has downloaded, choose Settings → Power → **Reload unslot**, or a BaseOS update that cannot open ext4 cards may install first. Or copy the `.pak` to the root of the card yourself and restart with the power connected. `System/` is replaced, and your games, saves, labels and settings stay.
 
-A `.pak` is the release's `MinUI.zip`, untouched, with its version and checksum signed by unslot's release key. unslot installs one only if the signature, version and zip all check out. Anything else is renamed `.bad`, logged in `Logs/update.log`, and never installed.
+**BaseOS updates** come from unslot's own build of it, [cloudwithax/BaseOS](https://github.com/cloudwithax/BaseOS), which opens the ext4 cards unslot's images make; the original's 1.7.1 and later do not. unslot fetches a newer one by itself and BaseOS installs it at the next start. Any other `.bosupd` at the root of the card is renamed `.bad`.
+
+A `.pak` is the release's `MinUI.zip`, untouched, with its version and checksum signed by unslot's release key. unslot installs one only if the signature, version and zip all check out. Anything else is renamed `.bad`, logged in `Logs/update.log`, and never installed. The one exception is a pack downloaded from a custom update server you chose.
+
+**Custom update servers:** to try builds in development, open Settings → Online → Updates → **Update Server** and enter `owner/repo` for GitHub, or an `https://` link to a public repository on GitHub, GitLab, Gitea or Forgejo. Its newest release, pre-releases included, must have `unslot-<version>.pak` (`unslot-<version>-a133p.pak` for TrimUI's A133P), with a `SHA256SUMS` file beside it anywhere but GitHub, or it is turned away. unslot cannot vouch for these builds, so only use a server you trust. Only unslot's updates move: BaseOS still comes from its own releases.
+
+**Going back to official:** the same row restores official updates and offers the latest release in place of the custom build, even if its version is lower. This could break: an older release may not read what a newer build saved, so back up the card first. If the custom build does not get as far as the Updates page, copy the official `.pak` to the root of the card and restart.
 
 **Already running slot?** Copy the release's `MinUI.zip` to the root of the card and restart with the power connected. BaseOS installs it before the frontend starts.
 
@@ -263,11 +279,13 @@ A `.pak` is the release's `MinUI.zip`, untouched, with its version and checksum 
 | `Shaders` | Single-pass RetroArch `.glsl` files, or a `.glslp` preset with its shader. |
 | `Books`, `Manuals/<Folder>`, `Pictures`, `Music` | What the Books, Manuals, Gallery and Music apps read. Gallery plays videos from `Pictures` too. |
 | `Ports` | Ports, laid out as PortMaster does. |
+| `Downloads` | What the browser downloads. |
 | `Cheats/<Folder>` | A game's cheats, as a RetroArch `.cht` named for it. |
 | `Config/Cheats` | Which of a game's cheats are on, as `<Folder>/<game>.txt`. |
 | `Config/Remaps` | Button maps: `All.txt`, `<SYSTEM>.txt` and `<SYSTEM>/<game>.txt`. |
 | `Config/retroachievements` | Achievements earned offline, until the service confirms them. Keep it with your saves. |
 | `Config/wireguard` | WireGuard tunnels, as wg-quick `.conf` files. |
+| `Config/browser` | The browser's bookmarks, history, settings and cookies. Keep it private: the cookies are your sign-ins. |
 | `Config/screenscraper.conf` | Your ScreenScraper login (`ssid=`, `sspassword=`), which you can also enter from Game Art's ScreenScraper row, optionally a preferred artwork region (`region=de` or a comma-separated list like `region=de,eu`, tried before the default `wor, us, eu, ss, jp` fallback), and optionally a developer ID (`devid=`, `devpassword=`) to use in place of the one built into the release. With a developer ID, Game Art asks ScreenScraper first. |
 | `Config/romm.conf` | Your RomM server (`server=`), the device's sign-in to it (`token=`, `user=`, `device=`), whether art comes from unslot or RomM (`art=unslot` or `art=romm`), and whether saves sync with RomM (`saves=romm` or `saves=off`). Keep it private: the token lets anyone fetch your library. |
 | `System` | unslot itself. Updates replace it whole. |
@@ -312,7 +330,9 @@ Builds use [Task](https://taskfile.dev). The device build runs in an arm64 Debia
 | Task | What it makes |
 |---|---|
 | `task dist:device` | The card tree in `dist-device`. |
+| `task browser` | The web browser, from an `unslot-browser` checkout beside this one, into `vendor/browser`. Card trees and packs have the browser only once this has run. |
 | `task dist:update` | The update pack, `MinUI.zip`. |
+| `UNSLOT_DEV=1 task dist:update VERSION=v2.22.0-dev.1` | A development build, marked with tape in the footer, and its `.pak` to put on a custom update server. |
 | `task image:device TARGET=rg34xxsp` | A whole card image to flash to TF1: BaseOS with unslot already on it (Linux only). |
 | `task dist:a133p` | The card tree for TrimUI's A133P handhelds in `dist-a133p`, built from an H700 tree. In progress; see [ports/a133p/README.md](ports/a133p/README.md). |
 | `task test` | The tests. |
@@ -323,7 +343,7 @@ unslot is a fork of **[slot](https://github.com/BrandonKowalski/slot)** by Brand
 
 | Area | Credit |
 |---|---|
-| Operating system | [BaseOS](https://github.com/pvaibhav/BaseOS) by pvaibhav |
+| Operating system | unslot's [build](https://github.com/cloudwithax/BaseOS) of [BaseOS](https://github.com/pvaibhav/BaseOS) by pvaibhav |
 | Emulation | [mGBA](https://mgba.io), [gpSP](https://github.com/libretro/gpsp), and the libretro cores in the systems table. The Dreamcast's [Nodosumi](https://github.com/cloudwithax/nodosumi) ships with each release, with Flycast as the other choice. The DS runs in Exophase's [DraStic](https://drastic-ds.com), by way of trngaje's [advanced_drastic](https://github.com/trngaje/advanced_drastic). PICO-8 carts play in jtothebell's [fake-08](https://github.com/jtothebell/fake-08); the native PICO-8, Splore and cart art come from keeponjammin's [slot-pico](https://github.com/keeponjammin/slot-pico). |
 | Achievements | [rcheevos](https://github.com/RetroAchievements/rcheevos) (MIT), by way of machomano's slot fork (GPL-3.0) |
 | Bezels | [R. Savant's Anbernic H700 Overlays](https://github.com/RighteousSavant/Anbernic-H700-Overlays), free for any H700 handheld. The default bezel is "Perfect GBA SP" by mugwomp93, by way of chrizzo-hb's knulli-bezels (CC BY-SA 4.0). |

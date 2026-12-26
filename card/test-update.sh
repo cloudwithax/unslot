@@ -198,6 +198,24 @@ launch
 [ ! -e "$CARD/unslot-v9.9.9.pak" ] || fail "an unsigned .pak would be tried at every start"
 grep -q "not an update unslot signed" "$CARD/Logs/update.log" || fail "an unsigned .pak was not logged"
 
+# A pack from a custom update server: slot names the server, which goes into the System installed.
+sed 's#^cp .*#cp "'"$TMP"'/MinUI.zip" "$3"; echo https://example.org/a/b > "'"$CARD"'/.unslot-update/from-server"#' \
+	"$TMP/fake-slot" > "$TMP/fake-slot-custom"
+card
+rm -f "$CARD/MinUI.zip"
+echo signed > "$CARD/unslot-v9.9.9.pak"
+mkdir -p "$CARD/.unslot-update"
+echo note > "$CARD/.unslot-update/custom-pak"
+echo https://example.org/a/b > "$CARD/.unslot-update/server"
+: > "$CARD/System/led.sh"
+SLOT_ROOT="$CARD" AGS_RUN="$TMP/run" AGS_SLOT="sh $TMP/fake-slot-custom" \
+	sh "$HERE/System/launch_frontend.sh" > /dev/null 2>&1 || true
+[ "$(cat "$CARD/System/slot")" = "new slot" ] || fail "a custom server's .pak was not installed"
+[ "$(cat "$CARD/System/from-server")" = https://example.org/a/b ] ||
+	fail "the new System does not say which server it came from"
+[ -f "$CARD/.unslot-update/server" ] || fail "installing a pack forgot the update server"
+[ ! -e "$CARD/.unslot-update/custom-pak" ] || fail "an installed pack is still approved"
+
 # Version order, not lexical order, decides which pack slot checks.
 card
 rm -f "$CARD/MinUI.zip"

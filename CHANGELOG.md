@@ -1,5 +1,21 @@
 # Changelog
 
+## v2.22.0
+
+- **Custom update servers**: Settings → Online → Updates → **Update Server** takes unslot's updates from another repository's releases, for trying builds in development. Type `owner/repo` for GitHub, or an `https://` link to a repository on GitHub, GitLab, Gitea or Forgejo. unslot looks there first and turns away anything that is not a repository with a release for your handheld, then warns that going back to official could break before it changes anything. BaseOS updates do not change with it.
+- **Restore official updates**: the same row goes back to unslot's own releases, and offers the latest one in place of a custom build even if its version is lower.
+- **Development builds are marked**: a build made with `UNSLOT_DEV=1` has black and yellow tape along the footer with `DEV BUILD` and its version.
+- **Browser**: a web browser app on H700 handhelds, with the address bar on screen: move the pointer up to it with the D-pad or stick, press A, and type on a keyboard docked under the page. Its start page has your bookmarks and the pages you visited last. It keeps the Servo engine of [RetSurf](https://github.com/mxmgorin/retsurf), by mxmgorin, under unslot's own interface. Its source is at [cloudwithax/unslot-browser](https://github.com/cloudwithax/unslot-browser).
+- **BaseOS updates come only from unslot's own BaseOS**: [cloudwithax/BaseOS](https://github.com/cloudwithax/BaseOS), never the original project. The original's 1.7.1 and later open only FAT32 and exFAT, so a card flashed from an unslot image, whose unslot space is ext4, stops at `WRONG CARD FORMAT`, and earlier unslot versions downloaded that update by themselves. unslot's builds open ext4 too and have a fourth number in their version, as `1.7.2.1`.
+- **Waiting updates from the original BaseOS are set aside**: any other `.bosupd` at the root of the card is renamed `.bad` when unslot starts, restarts or shuts down, so BaseOS does not install it.
+- **Card images are made from unslot's own BaseOS**: `tools/image/build.sh` pins 1.7.2.1 instead of taking the original project's latest release.
+- **DS shoulder buttons and menu**: L and R reach DS games, which had lost them to unslot's picture size, and Select + X opens DraStic's menu, or PPSSPP's in a PSP game, instead of unslot's Core Options (#17).
+- **The only game on a card can be left**: with one game on the card, Exit Game is in the menu and holding Menu goes back to the shelf, where Settings and Power are. The card still starts straight into the game (#11).
+- **PortMaster ports get their controls back**: the SDL they run on turned away the handheld's own pad and every other controller, and never read the keyboard gptokeyb types on for ports that are played with keys (#14).
+- **DraStic's own menu answers at once**: each press in it took up to four seconds.
+- **PPSSPP's own menu is shown whole**: Select + X showed only the middle of it on every screen taller than the PSP's, with Continue and Settings cut off.
+- **Groundwork for shelf's own OS**: a signed OS image at the card's root, known by its header and not its name, is checked and handed to the migrator inside it at the next start. No such image exists yet.
+
 ## v2.21.1
 
 - **H700 bundled cores glibc compatibility fix**: replaced the 22 bundled libretro cores (`snes9x`, `pcsx_rearmed`, `fbneo`, `mame2003_plus`, `picodrive`, `stella2014`, `handy`, `gearsystem`, `gearcoleco`, `gw`, `a5200`, `bluemsx`, `dosbox_pure`, `mednafen_pcfx`, `mednafen_supergrafx`, `mednafen_vb`, `neocd`, `puae2021`, `px68k`, `retro8`, `scummvm`, `tic80`) that libretro's buildbot shipped against GLIBC 2.38/2.39 in v2.21.0 (which failed to load on BaseOS's glibc 2.35). `core:fetch` now pulls all 41 bundled cores from unslot's pinned Cortex-A53 `a133p-cores` release (compiled against glibc 2.23 with static libc++), and `tools/release/check-h700.sh` and `tools/cores/mirror.sh` now enforce BaseOS's glibc 2.35 / `GLIBCXX_3.4.30` ceiling before anything can ship.

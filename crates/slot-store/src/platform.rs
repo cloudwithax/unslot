@@ -737,6 +737,7 @@ const SPECS: [Spec; Platform::COUNT] = [
         dir: "NDS",
         extensions: &["nds"],
         cores: &[Core::Drastic],
+        shoulders: true,
         turbo: false,
         rewind: false,
         ..HANDHELD

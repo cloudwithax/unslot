@@ -11,13 +11,102 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
 use crate::json;
+use crate::update_server::{self, Server};
 
 pub const REPO: &str = "cloudwithax/unslot";
-pub const BASEOS_REPO: &str = "pvaibhav/BaseOS";
+/// unslot's own BaseOS, never upstream's: upstream's from 1.7.1 on opens only FAT32 and exFAT, and
+/// stops at WRONG CARD FORMAT on the ext4 cards unslot's images make.
+pub const BASEOS_REPO: &str = "cloudwithax/BaseOS";
 /// Each release's checksums, as `sha256sum` writes them.
 pub const SUMS: &str = "SHA256SUMS";
 const UPDATE_DIR: &str = ".unslot-update";
 const VERSION_FILE: &str = "System/version";
+/// The custom update server's address, under UPDATE_DIR. Without one, updates are official.
+const SERVER_FILE: &str = "server";
+/// The note of the pack fetched from the custom server, which may go in without unslot's
+/// signature. Any other unsigned pack still may not.
+const APPROVED_FILE: &str = "custom-pak";
+/// Left by `unpack` for a custom server's pack, naming it. The launcher moves it into the System
+/// that pack installs, so it goes when that System does.
+const FROM_FILE: &str = "from-server";
+const INSTALLED_FROM_FILE: &str = "System/from-server";
+
+/// Whether this build was made with UNSLOT_DEV set: a development build, which says so in the
+/// footer and is not taken for a release.
+pub const DEV: bool = match option_env!("UNSLOT_DEV") {
+    Some(v) => !v.is_empty(),
+    None => false,
+};
+
+fn read_trimmed(path: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    Some(text.trim().to_string()).filter(|t| !t.is_empty())
+}
+
+/// The custom update server on the card, if there is one.
+fn server(root: &Path) -> Option<Server> {
+    Server::parse(&read_trimmed(&root.join(UPDATE_DIR).join(SERVER_FILE))?).ok()
+}
+
+/// Updates come from `server` from now on, or from unslot's own releases without one. A pack
+/// fetched from the last custom server and not yet installed goes with it.
+fn set_server(root: &Path, server: Option<&Server>) -> std::io::Result<()> {
+    let dir = root.join(UPDATE_DIR);
+    let file = dir.join(SERVER_FILE);
+    match server {
+        Some(s) => {
+            std::fs::create_dir_all(&dir)?;
+            std::fs::write(file, format!("{}\n", s.url()))?;
+        }
+        None if file.exists() => std::fs::remove_file(file)?,
+        None => {}
+    }
+    for pak in packs(root) {
+        if approved(root, &pak) {
+            std::fs::remove_file(pak)?;
+        }
+    }
+    let _ = std::fs::remove_file(dir.join(APPROVED_FILE));
+    Ok(())
+}
+
+/// Whether the pack at `path` is the one fetched from the custom server.
+fn approved(root: &Path, path: &Path) -> bool {
+    std::fs::read(root.join(UPDATE_DIR).join(APPROVED_FILE))
+        .is_ok_and(|a| crate::pak::note_of(path).is_some_and(|n| n == a))
+}
+
+/// The packs at the card's root that System/launch_frontend.sh would choose from.
+fn packs(root: &Path) -> Vec<PathBuf> {
+    let named = crate::pak::file_name("*");
+    let (start, end) = named.split_once('*').unwrap_or((&named, ""));
+    std::fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| {
+            e.file_name()
+                .to_str()
+                .is_some_and(|n| n.starts_with(start) && n.ends_with(end))
+        })
+        .map(|e| e.path())
+        .collect()
+}
+
+/// Unpacks the pack at the card's root for the launcher: one unslot signed, or the one fetched
+/// from the custom server, which it leaves a note of for the System that goes in.
+pub fn unpack(pak: &Path, out: &Path, key: &[u8; 32]) -> Result<String, String> {
+    let root = pak.parent().unwrap_or(Path::new("."));
+    let dir = root.join(UPDATE_DIR);
+    let note = std::fs::read(dir.join(APPROVED_FILE)).ok();
+    let version = crate::pak::unpack(pak, out, key, note.as_deref())?;
+    let _ = std::fs::remove_file(dir.join(FROM_FILE));
+    if let (true, Some(server)) = (approved(root, pak), server(root)) {
+        std::fs::write(dir.join(FROM_FILE), format!("{}\n", server.url()))
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(version)
+}
 
 /// Marks the System folder an update put in as having started, so it is kept.
 pub fn confirm(root: &Path) {
@@ -53,6 +142,43 @@ fn numbers(version: &str) -> Option<Vec<u64>> {
         .split(['-', '+'])
         .next()?;
     core.split('.').map(|p| p.parse().ok()).collect()
+}
+
+/// Whether a BaseOS version is one of unslot's own: upstream's it is built from, and a fourth
+/// number, as 1.7.2.1. Upstream's have three.
+fn own_baseos(version: &str) -> bool {
+    numbers(version).is_some_and(|n| n.len() == 4)
+}
+
+/// Renames every `.bosupd` at the card's root that is not unslot's own BaseOS to `.bad`, so BaseOS
+/// does not install it at the next start, and removes one half downloaded. unslot before 2.22 fetched upstream's without asking.
+pub fn refuse_upstream_baseos(root: &Path) {
+    for path in std::fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+    {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        // A `.part` may still be coming in, for a slot that has since been reloaded.
+        let whole = name.strip_suffix(".part");
+        let Some(stem) = whole.unwrap_or(&name).strip_suffix(".bosupd") else {
+            continue;
+        };
+        if own_baseos(stem.rsplit('-').next().unwrap_or_default()) || !path.is_file() {
+            continue;
+        }
+        let mut bad = path.clone().into_os_string();
+        bad.push(".bad");
+        let done = match whole {
+            Some(_) => std::fs::remove_file(&path),
+            None => std::fs::rename(&path, &bad),
+        };
+        match done {
+            Ok(()) => eprintln!("slot: updates: {name} is not unslot's BaseOS; set aside"),
+            Err(e) => eprintln!("slot: updates: {name} could not be set aside: {e}"),
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -171,6 +297,23 @@ pub struct UpdatesView {
     /// None when slot is not running on BaseOS.
     pub baseos: Option<Track>,
     pub error: Option<String>,
+    /// Where unslot's updates come from, if not its own releases.
+    pub server: Option<Server>,
+    /// The official release found takes the place of a custom or development build, and is no
+    /// newer than it.
+    pub going_back: bool,
+    pub ask: Option<Ask>,
+}
+
+/// A change of update server under way.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Ask {
+    /// Seeing whether it is a repository with a release for this device.
+    Trying(Server),
+    /// It is, of this version; whether to change to it is asked.
+    Custom(Server, String),
+    /// Whether to go back to unslot's own releases is asked.
+    Official,
 }
 
 impl UpdatesView {
@@ -227,6 +370,8 @@ pub trait UpdateBackend: Send {
 enum Job {
     Check,
     Download(Part),
+    Try(Server),
+    Use(Option<Server>),
 }
 
 /// The handle the app keeps.
@@ -237,6 +382,7 @@ pub struct Updates {
 
 impl Updates {
     pub fn spawn(backend: Box<dyn UpdateBackend>, root: &Path, baseos: Option<BaseOs>) -> Updates {
+        refuse_upstream_baseos(root);
         let (jobs, rx) = channel();
         let view = Arc::new(Mutex::new(UpdatesView {
             unslot: Track {
@@ -249,7 +395,8 @@ impl Updates {
                 stage: Stage::Unchecked,
                 notes: None,
             }),
-            error: None,
+            server: server(root),
+            ..UpdatesView::default()
         }));
         let shared = view.clone();
         let root = root.to_path_buf();
@@ -277,6 +424,23 @@ impl Updates {
         let _ = self.jobs.send(Job::Download(part));
     }
 
+    /// Looks for a release on `server`, then asks whether to change to it.
+    pub fn try_server(&self, server: Server) {
+        self.ask(Some(Ask::Trying(server.clone())));
+        let _ = self.jobs.send(Job::Try(server));
+    }
+
+    pub fn ask(&self, ask: Option<Ask>) {
+        self.view.lock().unwrap_or_else(|e| e.into_inner()).ask = ask;
+    }
+
+    /// Changes to `server`, or to unslot's own releases without one, and looks there.
+    pub fn use_server(&self, server: Option<Server>) {
+        self.ask(None);
+        let _ = self.jobs.send(Job::Use(server));
+        self.check();
+    }
+
     pub fn view(&self) -> UpdatesView {
         self.view.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
@@ -302,7 +466,31 @@ fn work(
     };
     let mut found: Vec<(Part, Found)> = Vec::new();
     while let Ok(job) = jobs.recv() {
+        let server = server(&root);
         match job {
+            Job::Try(tried) => {
+                let looked = look(&mut *backend, Part::Unslot, None, Some(&tried));
+                set(&mut |v| {
+                    // Backing out while it looked leaves nothing to answer.
+                    if v.ask != Some(Ask::Trying(tried.clone())) {
+                        return;
+                    }
+                    (v.ask, v.error) = match &looked {
+                        Ok(f) => (Some(Ask::Custom(tried.clone(), f.version.clone())), None),
+                        Err(e) => (None, Some(format!("{}: {e}", tried.label()))),
+                    };
+                });
+            }
+            Job::Use(chosen) => {
+                let done = set_server(&root, chosen.as_ref());
+                found.retain(|(p, _)| *p != Part::Unslot);
+                set(&mut |v| {
+                    v.error = done.as_ref().err().map(|e| e.to_string());
+                    v.server = self::server(&root);
+                    v.going_back = false;
+                    v.unslot.stage = Stage::Unchecked;
+                });
+            }
             Job::Check => {
                 let parts = view.lock().unwrap_or_else(|e| e.into_inner()).parts();
                 set(&mut |v| {
@@ -314,7 +502,9 @@ fn work(
                     }
                 });
                 for part in parts {
-                    let looked = look(&mut *backend, part, baseos.as_ref());
+                    let custom = server.as_ref().filter(|_| part == Part::Unslot);
+                    let looked = look(&mut *backend, part, baseos.as_ref(), custom);
+                    let from = read_trimmed(&root.join(INSTALLED_FROM_FILE));
                     found.retain(|(p, _)| *p != part);
                     set(&mut |v| {
                         let error = match &looked {
@@ -324,13 +514,23 @@ fn work(
                         let Some(t) = v.track_mut(part) else {
                             return;
                         };
+                        let current = t.current.clone().unwrap_or_default();
+                        // Another server's builds need not be numbered higher, and neither need
+                        // the release that takes the place of one.
+                        let offered = |f: &Found| match custom {
+                            Some(s) => f.version != current || from != Some(s.url()),
+                            None => {
+                                newer(&f.version, &current)
+                                    || (part == Part::Unslot && (DEV || from.is_some()))
+                            }
+                        };
+                        let fetched = |f: &Found| {
+                            let file = root.join(&f.asset.name);
+                            file.exists() && (custom.is_none() || approved(&root, &file))
+                        };
                         t.stage = match &looked {
-                            Ok(f) if root.join(&f.asset.name).exists() => {
-                                Stage::Ready(f.version.clone())
-                            }
-                            Ok(f) if newer(&f.version, t.current.as_deref().unwrap_or("")) => {
-                                Stage::Available(f.version.clone())
-                            }
+                            Ok(f) if fetched(f) => Stage::Ready(f.version.clone()),
+                            Ok(f) if offered(f) => Stage::Available(f.version.clone()),
                             Ok(_) => Stage::UpToDate,
                             Err(_) => Stage::Unchecked,
                         };
@@ -340,6 +540,12 @@ fn work(
                             }
                             _ => None,
                         };
+                        if part == Part::Unslot {
+                            v.going_back = custom.is_none()
+                                && looked
+                                    .as_ref()
+                                    .is_ok_and(|f| offered(f) && !newer(&f.version, &current));
+                        }
                         v.error = v.error.take().or(error);
                     });
                     if let Err(e) = &looked {
@@ -368,11 +574,11 @@ fn work(
                     // A file moved into place or started again reads as fewer bytes; the
                     // download has not gone back.
                     most = most.max(bytes);
-                    let stage = match most >= size {
+                    let stage = match most >= size && f.asset.size > 0 {
                         true => Stage::Verifying(version.clone()),
                         false => Stage::Downloading(
                             version.clone(),
-                            (most.saturating_mul(100) / size) as u8,
+                            (most.saturating_mul(100) / size).min(100) as u8,
                         ),
                     };
                     set(&mut |v| {
@@ -388,10 +594,11 @@ fn work(
                         }
                     });
                 }
-                // A pack is only kept if unslot signed it, as the launcher will not install it else.
+                // A pack is only kept if unslot signed it, or the custom server gave it, as the
+                // launcher will not install it else. The launcher picks one of the packs there,
+                // so this leaves it no other.
                 let fetched = fetched.and_then(|()| match part {
-                    Part::Unslot => crate::pak::check_file(&dest, &backend.release_key())
-                        .map(|_| ())
+                    Part::Unslot => keep(&root, &dest, &backend.release_key(), server.is_some())
                         .inspect_err(|_| {
                             let _ = std::fs::remove_file(&dest);
                         }),
@@ -422,20 +629,66 @@ fn work(
     }
 }
 
-/// Finds `part`'s latest release, its file for this device, and that file's checksum.
+/// Checks the pack just fetched to `dest` and makes it the one that installs.
+fn keep(root: &Path, dest: &Path, key: &[u8; 32], custom: bool) -> Result<(), String> {
+    let note = match custom {
+        true => Some(crate::pak::note_of(dest).ok_or("this is not an unslot pack")?),
+        false => None,
+    };
+    crate::pak::check_file(dest, key, note.as_deref())?;
+    let dir = root.join(UPDATE_DIR);
+    let file = dir.join(APPROVED_FILE);
+    let noted = match note {
+        Some(note) => std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(file, note)),
+        None if file.exists() => std::fs::remove_file(file),
+        None => Ok(()),
+    };
+    noted.map_err(|e| e.to_string())?;
+    for pak in packs(root) {
+        if pak != dest {
+            std::fs::remove_file(pak).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+/// The newest release on `server`.
+fn custom_release(backend: &mut dyn UpdateBackend, server: &Server) -> Result<Release, String> {
+    let mut why = String::new();
+    for url in server.listings() {
+        match backend.get(&url).and_then(|t| update_server::newest(&t)) {
+            Ok(Some(release)) => return Ok(release),
+            Ok(None) => return Err("there is no release yet".into()),
+            Err(e) => why = e,
+        }
+    }
+    Err(why)
+}
+
+/// Finds `part`'s latest release, on `server` if one is given, its file for this device, and that
+/// file's checksum.
 fn look(
     backend: &mut dyn UpdateBackend,
     part: Part,
     baseos: Option<&BaseOs>,
+    server: Option<&Server>,
 ) -> Result<Found, String> {
     let repo = match part {
         Part::Unslot => REPO,
         Part::BaseOs => BASEOS_REPO,
     };
-    let listing = backend.get(&format!(
-        "https://api.github.com/repos/{repo}/releases/latest"
-    ))?;
-    let release = parse_release(&listing).ok_or("GitHub's answer could not be read")?;
+    let release = match server {
+        Some(server) => custom_release(backend, server)?,
+        None => {
+            let listing = backend.get(&format!(
+                "https://api.github.com/repos/{repo}/releases/latest"
+            ))?;
+            parse_release(&listing).ok_or("GitHub's answer could not be read")?
+        }
+    };
+    if part == Part::BaseOs && !own_baseos(&release.tag) {
+        return Err(format!("{} is not unslot's BaseOS", release.tag));
+    }
     let name = match (part, baseos) {
         (Part::Unslot, _) => crate::pak::file_name(&release.tag),
         (Part::BaseOs, Some(b)) => format!(
@@ -493,8 +746,11 @@ pub struct SimUpdates;
 
 impl SimUpdates {
     pub const UNSLOT: &'static str = "v2.17.0";
-    pub const BASEOS: &'static str = "v1.5.0";
+    pub const BASEOS: &'static str = "v1.5.0.1";
     pub const TARGET: &'static str = "rg35xxsp";
+    /// What every custom server has, signed by someone else, but for one named `empty`, which
+    /// has no releases.
+    pub const CUSTOM: &'static str = "v2.18.0-dev.1";
     /// What both pretend releases say about themselves, as GitHub would send it in JSON.
     pub const NOTES: &'static str = r"## Fixed
 
@@ -527,14 +783,26 @@ impl UpdateBackend for SimUpdates {
         );
         Ok(match url {
             u if u.ends_with(SUMS) => format!(
-                "{}  {}\n{}  {bosupd}\n",
+                "{0}  {1}\n{0}  {2}\n{3}  {bosupd}\n",
                 "a".repeat(64),
                 crate::pak::file_name(SimUpdates::UNSLOT),
+                crate::pak::file_name(SimUpdates::CUSTOM),
                 "b".repeat(64)
             ),
             u if u.contains(BASEOS_REPO) => {
                 SimUpdates::listing(BASEOS_REPO, SimUpdates::BASEOS, &bosupd)
             }
+            u if u.contains("/empty/") => "[]".into(),
+            u if !u.contains(REPO) => format!(
+                "[{}]",
+                SimUpdates::listing(
+                    "dev/unslot",
+                    SimUpdates::CUSTOM,
+                    &crate::pak::file_name(SimUpdates::CUSTOM),
+                )
+                .replace('\r', "")
+                .replace('\n', "\\n")
+            ),
             _ => SimUpdates::listing(
                 REPO,
                 SimUpdates::UNSLOT,
@@ -551,13 +819,12 @@ impl UpdateBackend for SimUpdates {
         progress: &mut dyn FnMut(u64),
     ) -> Result<(), String> {
         progress(2048);
+        let pack = |version, seed| crate::pak::build::pack(version, b"pretend", seed, |_| {});
         let pretend = match dest.extension().is_some_and(|e| e == "pak") {
-            true => crate::pak::build::pack(
-                SimUpdates::UNSLOT,
-                b"pretend",
-                crate::pak::build::TEST_SEED,
-                |_| {},
-            ),
+            true if dest.ends_with(crate::pak::file_name(SimUpdates::CUSTOM)) => {
+                pack(SimUpdates::CUSTOM, [9; 32])
+            }
+            true => pack(SimUpdates::UNSLOT, crate::pak::build::TEST_SEED),
             false => b"pretend".to_vec(),
         };
         std::fs::write(dest, pretend).map_err(|e| e.to_string())
@@ -759,25 +1026,25 @@ mod tests {
             target: "rgcubexx".into(),
         };
         let sha = "723c3b85ec1ded868aab20eec647863ced0dd8c966a1091d748e4bfe6da0ce55";
-        let bosupd = "baseos-rgcubexx-1.5.4.bosupd";
+        let bosupd = "baseos-rgcubexx-1.5.4.1.bosupd";
 
         // Subdirectory-prefixed SHA256SUMS (BaseOS v1.5.2+).
         let mut m = Mock {
-            listing: SimUpdates::listing(BASEOS_REPO, "v1.5.4", bosupd),
+            listing: SimUpdates::listing(BASEOS_REPO, "v1.5.4.1", bosupd),
             sums: Some(format!("{sha}  rgcubexx/{bosupd}\n")),
         };
-        let found = look(&mut m, Part::BaseOs, Some(&baseos)).unwrap();
-        assert_eq!(found.version, "v1.5.4");
+        let found = look(&mut m, Part::BaseOs, Some(&baseos), None).unwrap();
+        assert_eq!(found.version, "v1.5.4.1");
         assert_eq!(found.sha256, sha);
 
         // No SHA256SUMS asset at all, falling back to GitHub's asset digest.
         let mut m = Mock {
             listing: format!(
-                r#"{{"tag_name":"v1.5.4","assets":[{{"name":"{bosupd}","size":62935040,"digest":"sha256:{sha}","browser_download_url":"https://github.com/pvaibhav/BaseOS/releases/download/v1.5.4/{bosupd}"}}]}}"#
+                r#"{{"tag_name":"v1.5.4.1","assets":[{{"name":"{bosupd}","size":62935040,"digest":"sha256:{sha}","browser_download_url":"https://github.com/cloudwithax/BaseOS/releases/download/v1.5.4.1/{bosupd}"}}]}}"#
             ),
             sums: None,
         };
-        let found = look(&mut m, Part::BaseOs, Some(&baseos)).unwrap();
+        let found = look(&mut m, Part::BaseOs, Some(&baseos), None).unwrap();
         assert_eq!(found.sha256, sha);
     }
 
@@ -801,6 +1068,72 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    #[test]
+    fn only_unslots_own_baseos_is_offered() {
+        struct Listing(&'static str);
+        impl UpdateBackend for Listing {
+            fn get(&mut self, url: &str) -> Result<String, String> {
+                assert!(url.contains("/cloudwithax/BaseOS/"), "asked {url}");
+                let file = format!("baseos-rg35xxsp-{}.bosupd", self.0.trim_start_matches('v'));
+                Ok(match url.ends_with(SUMS) {
+                    true => format!("ab12  {file}\n"),
+                    false => SimUpdates::listing(BASEOS_REPO, self.0, &file),
+                })
+            }
+            fn fetch(
+                &mut self,
+                _: &str,
+                _: &str,
+                _: &Path,
+                _: &mut dyn FnMut(u64),
+            ) -> Result<(), String> {
+                unreachable!()
+            }
+        }
+        let offered = |tag| {
+            let on = SimUpdates::baseos();
+            look(&mut Listing(tag), Part::BaseOs, Some(&on), None).is_ok()
+        };
+        assert!(offered("v1.7.2.1"));
+        assert!(!offered("v1.7.2"));
+        assert!(!offered("v1.8.0"));
+        assert!(newer("v1.7.2.1", "1.7.2"), "upstream's 1.7.2 moves to ours");
+    }
+
+    #[test]
+    fn an_upstream_baseos_waiting_at_the_root_is_set_aside() {
+        let d = tempfile::tempdir().unwrap();
+        let at = |name: &str| d.path().join(name);
+        for name in [
+            "baseos-rgcubexx-1.7.2.bosupd",
+            "baseos-rgcubexx-1.8.0.bosupd.part",
+            "renamed.bosupd",
+            "baseos-rgcubexx-1.7.2.1.bosupd",
+            "baseos-rgcubexx-1.7.2.2.bosupd.part",
+            "notes.txt",
+        ] {
+            std::fs::write(at(name), name).unwrap();
+        }
+        std::fs::create_dir(at("baseos-rgcubexx-1.7.1.bosupd")).unwrap();
+        let _u = Updates::spawn(Box::new(SimUpdates), d.path(), None);
+        let mut left: Vec<String> = std::fs::read_dir(d.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(
+            left,
+            [
+                "baseos-rgcubexx-1.7.1.bosupd",
+                "baseos-rgcubexx-1.7.2.1.bosupd",
+                "baseos-rgcubexx-1.7.2.2.bosupd.part",
+                "baseos-rgcubexx-1.7.2.bosupd.bad",
+                "notes.txt",
+                "renamed.bosupd.bad",
+            ]
+        );
     }
 
     #[test]
@@ -837,7 +1170,7 @@ mod tests {
                 .as_ref()
                 .is_some_and(|b| matches!(b.stage, Stage::Ready(_)))
         });
-        assert!(d.path().join("baseos-rg35xxsp-1.5.0.bosupd").exists());
+        assert!(d.path().join("baseos-rg35xxsp-1.5.0.1.bosupd").exists());
     }
 
     /// The pretend releases, coming in as the test says: each count of bytes is reported, then
@@ -978,5 +1311,72 @@ mod tests {
         });
         assert_eq!(v.unslot.stage, Stage::UpToDate);
         assert_eq!(v.baseos, None, "a BaseOS row with no BaseOS");
+    }
+
+    /// A pack no key of unslot's signed, at the card's root.
+    fn stray(root: &Path, version: &str) -> PathBuf {
+        let path = root.join(crate::pak::file_name(version));
+        let bytes = crate::pak::build::pack(version, b"the update", [9; 32], |_| {});
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    #[test]
+    fn only_the_pack_fetched_from_the_custom_server_goes_in_unsigned() {
+        let d = tempfile::tempdir().unwrap();
+        let (root, key) = (d.path(), crate::pak::build::test_key());
+        let server = Server::parse("dev/unslot").unwrap();
+        set_server(root, Some(&server)).unwrap();
+        let out = root.join("out.zip");
+        let first = stray(root, "v3.0.0");
+        assert!(unpack(&first, &out, &key).is_err(), "a stray pack went in");
+        let second = stray(root, "v2.0.0");
+        assert!(keep(root, &second, &key, false).is_err());
+        keep(root, &second, &key, true).unwrap();
+        assert!(!first.exists(), "the launcher would pick the other pack");
+        assert_eq!(unpack(&second, &out, &key).unwrap(), "v2.0.0");
+        assert!(root.join(UPDATE_DIR).join(FROM_FILE).exists());
+
+        // Going back to official leaves neither the pack nor the say-so for it.
+        set_server(root, None).unwrap();
+        assert!(!second.exists());
+        let again = stray(root, "v2.0.0");
+        assert!(unpack(&again, &out, &key).is_err());
+        assert_eq!(self::server(root), None);
+    }
+
+    #[test]
+    fn a_custom_server_without_this_devices_pack_or_its_checksum_is_denied() {
+        struct Fixed(String);
+        impl UpdateBackend for Fixed {
+            fn get(&mut self, url: &str) -> Result<String, String> {
+                // Not Gitea, so GitLab's address is asked next.
+                match url.contains("/api/v1/") {
+                    true => Err("404".into()),
+                    false => Ok(self.0.clone()),
+                }
+            }
+            fn fetch(
+                &mut self,
+                _: &str,
+                _: &str,
+                _: &Path,
+                _: &mut dyn FnMut(u64),
+            ) -> Result<(), String> {
+                unreachable!()
+            }
+        }
+        let server = Server::parse("https://gitlab.com/dev/unslot").unwrap();
+        let try_with = |files: &str| {
+            let listing = format!(r#"[{{"tag_name":"v3.0.0","assets":{{"links":[{files}]}}}}]"#);
+            look(&mut Fixed(listing), Part::Unslot, None, Some(&server)).map(|f| f.version)
+        };
+        assert!(try_with("").is_err());
+        let pack = format!(
+            r#"{{"name":"{}","url":"https://gitlab.com/a"}}"#,
+            crate::pak::file_name("v3.0.0")
+        );
+        assert!(try_with(&pack).is_err(), "no checksum, but it was taken");
+        assert!(try_with(r#"{"name":"other.zip","url":"https://gitlab.com/a"}"#).is_err());
     }
 }

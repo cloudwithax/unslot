@@ -23,6 +23,7 @@ fits() { [ -z "$1" ] || [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -n 1)"
 for f in "$out"/System/slot "$out"/System/*_libretro.so "$out"/System/libslotcast.so \
   "$out"/System/lib/*.so* "$out"/System/drastic/drastic "$out"/System/drastic/libs/*.so* \
   "$out"/System/ppsspp/PPSSPPSDL "$out"/System/ppsspp/libs/*.so* \
+  "$out"/System/browser/unslot-browser "$out"/System/browser/libs/*.so* \
   "$out"/System/pico8/*.so "$out"/System/bin/mutool "$out"/System/bin/ffmpeg; do
   test -f "$f"
   v="$(newest "$f" GLIBC)"
@@ -94,6 +95,17 @@ test -f "$out/System/drastic/drastic.cfg"
 test -s "$out/System/drastic/game_database.xml"
 for f in drastic.manifest drastic_readme.txt SDL-LICENSE.txt; do
   test -s "$out/System/licenses/$f"
+done
+# The browser, which a tree goes without if task browser has not been run.
+for f in unslot-browser libs/libSDL2-2.0.so.0; do
+  file "$out/System/browser/$f" | grep -q aarch64
+done
+test -f "$out/System/browser/launch.sh"
+test -n "$(ls "$out/System/browser/licenses")"
+# Shims from before slot's bridge draw past it, and slot ends the game as crashed.
+for f in drastic/libs/libunslot-drastic.so ppsspp/libs/libunslot-ppsspp.so \
+  pico8/libunslot-pico8.so pico8/libunslot-pico8-64.so; do
+  grep -q UNSLOT_BRIDGE "$out/System/$f" || { echo "$f has no bridge" >&2; exit 1; }
 done
 # PortMaster's ports: unslot's control.txt and harbourmaster beside PortMaster's
 # runtime, tools and LÖVE, the H700 SDL they run on and the libraries BaseOS lacks, and

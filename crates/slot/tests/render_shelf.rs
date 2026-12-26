@@ -80,6 +80,33 @@ fn let_it_hop(app: &mut App) {
 }
 
 #[test]
+fn a_development_build_has_tape_along_the_footer() {
+    let Some((_g, _s, mut c)) = compositor() else {
+        eprintln!("no GL on this host, skipping");
+        return;
+    };
+    let d = common::tmp_root_with_ws_carts(&["Gunpey", "Zzz"]);
+    let mut app = shelf(&d, &mut c);
+    let plain = shot(&app, &mut c, "release");
+    let tape = slot_ui::dev_tape_face("DEV BUILD v2.22.0-dev.1");
+    let id = tex(&mut c, tape.w, tape.h, &tape.rgba);
+    app.set_dev_tape(id);
+    let taped = shot(&app, &mut c, "dev");
+    let above = ((OUT_H - tape.h) * OUT_W * 4) as usize;
+    assert!(
+        plain[..above] == taped[..above],
+        "the tape is not only at the edge"
+    );
+    let row = &taped[above..above + (OUT_W * 4) as usize];
+    let yellow = row.chunks(4).filter(|p| p[0] > 200 && p[2] < 80).count();
+    let black = row.chunks(4).filter(|p| p[0] < 60).count();
+    assert!(
+        yellow > 200 && black > 100,
+        "{yellow} yellow, {black} black"
+    );
+}
+
+#[test]
 fn start_draws_the_plain_shelf_on_a_system_with_one_core() {
     let Some((_g, _s, mut c)) = compositor() else {
         eprintln!("no GL on this host, skipping");

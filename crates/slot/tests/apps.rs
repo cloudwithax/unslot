@@ -165,6 +165,29 @@ fn the_apps_shelf_holds_the_apps_and_b_goes_back_to_it() {
 }
 
 #[test]
+fn the_browser_is_on_the_shelf_when_the_card_has_it_and_slot_quits_for_it() {
+    let d = tmp_root_with_carts(&["Emerald", "Fusion"]);
+    let has = |a: &App| a.carts().any(|c| c.stem == "Browser");
+    assert!(!has(&boot(d.path())));
+    let dir = d.path().join("System/browser");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("unslot-browser"), "").unwrap();
+    let mut a = open_app(d.path(), "Browser");
+    let queued = std::fs::read_to_string(d.path().join(".unslot-port")).unwrap();
+    assert_eq!(Path::new(&queued), dir.join("launch.sh"));
+    until(&mut a, App::ready_to_reload);
+
+    let kiosk = slot_store::KioskConfig {
+        active: true,
+        ..Default::default()
+    };
+    slot_store::write_kiosk_config(d.path(), &kiosk).unwrap();
+    let a = boot(d.path());
+    assert!(!has(&a), "a kiosk has no browser");
+    assert!(a.carts().any(|c| c.stem == "Books"));
+}
+
+#[test]
 fn the_ports_have_a_shelf_of_their_own_as_discs() {
     let d = tmp_root_with_carts(&["Emerald", "Fusion"]);
     std::fs::create_dir_all(d.path().join("Ports")).unwrap();
@@ -560,8 +583,12 @@ fn tone(path: &Path) {
     std::fs::write(path, wav).unwrap();
 }
 
+/// Music plays into the one output, so the tests that play it take turns.
+static PLAYING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn music_plays_into_the_output_and_keeps_playing_once_the_page_is_closed() {
+    let _playing = PLAYING.lock().unwrap_or_else(|e| e.into_inner());
     let d = tmp_root_with_carts(&["Emerald", "Fusion"]);
     std::fs::create_dir_all(d.path().join("Music/Album")).unwrap();
     tone(&d.path().join("Music/Album/01 Tone.wav"));
@@ -634,6 +661,7 @@ fn pick_music_menu(a: &mut App, prefix: &str) {
 
 #[test]
 fn music_likes_playlists_shuffle_repeat_tabs_and_scrobble_stats() {
+    let _playing = PLAYING.lock().unwrap_or_else(|e| e.into_inner());
     let d = tmp_root_with_carts(&["Emerald", "Fusion"]);
     std::fs::create_dir_all(d.path().join("Music/Album One")).unwrap();
     std::fs::create_dir_all(d.path().join("Music/Album Two")).unwrap();

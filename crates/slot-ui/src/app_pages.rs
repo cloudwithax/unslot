@@ -28,6 +28,7 @@ type Rect = (u32, u32, u32, u32);
 pub const FILES_ACCENT: [u8; 3] = [0xf0, 0xa2, 0x3a];
 pub const GALLERY_ACCENT: [u8; 3] = [0x4c, 0xa8, 0xf0];
 pub const MUSIC_ACCENT: [u8; 3] = [0xe8, 0x47, 0x3f];
+pub const BROWSER_ACCENT: [u8; 3] = [0x2f, 0xa8, 0xb8];
 pub const BOOKS_ACCENT: [u8; 3] = [0x5f, 0xc8, 0x7a];
 pub const MANUALS_ACCENT: [u8; 3] = [0xa8, 0x80, 0xf0];
 
@@ -68,6 +69,7 @@ pub enum Glyph {
     UpFolder,
     Alert,
     Close,
+    Globe,
 }
 
 impl Glyph {
@@ -107,6 +109,7 @@ impl Glyph {
             Glyph::UpFolder => '\u{f19f0}',
             Glyph::Alert => '\u{f05d6}',
             Glyph::Close => '\u{f0156}',
+            Glyph::Globe => '\u{f059f}',
         }
     }
 }
@@ -1141,6 +1144,7 @@ mod tests {
             Glyph::UpFolder,
             Glyph::Alert,
             Glyph::Close,
+            Glyph::Globe,
         ] {
             assert_ne!(
                 font.lookup_glyph_index(g.char()),

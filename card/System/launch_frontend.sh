@@ -22,11 +22,34 @@ log() {
 	echo "$(date '+%F %T') $*" >> "$LOGS/slot-session.log" 2>/dev/null
 }
 
+SLOT_BIN="${AGS_SLOT:-/lib/ld-linux-aarch64.so.1 $SYS/slot}"
+
+# A shelf OS image at the card's root, whatever it is called, takes the handheld from BaseOS to
+# shelf's own OS: slot finds it by its header and checks it, and the migrator inside it does the
+# rest (crates/slot/src/os_image.rs). The migrator replaces this shell, so nothing holds the card
+# open; if it exits, BaseOS runs this again and slot starts. Looked for once a boot, so one that
+# arrives while you play waits for a restart, and before System can be swapped below, as an older
+# slot would take --os-image for a plain start.
+OS="$RUN/os-image"
+if [ "${UNSLOT_CHIP:-h700}" = h700 ] && mkdir "$OS" 2>/dev/null; then
+	if found="$($SLOT_BIN --os-image "$SD" "$OS/migrate" 2>> "$LOGS/update.log")" && [ -x "$OS/migrate" ]; then
+		{ read -r at; read -r size; IFS= read -r image; } <<-EOF
+			$found
+		EOF
+		sync
+		cd /
+		exec "$OS/migrate" "$image" "$at" "$size" "$SD" > "$OS/log" 2>&1
+	fi
+elif [ -f "$OS/log" ]; then
+	{ echo "$(date '+%F %T') the move to shelf's OS did not finish:"; cat "$OS/log"; } >> "$LOGS/update.log"
+	rm -f "$OS/log"
+fi
+
 # An update at the card's root, unslot-<version>.pak, from the Updates page or copied there, goes
-# in only if unslot's release signed it: slot checks the signature and the MinUI.zip inside it
-# against the version and checksum it signed, and writes the zip out untouched. That is then
-# unpacked and installed as BaseOS installs a MinUI.zip. A pack that does not check out is left
-# as .bad, and System is not touched.
+# in only if unslot's release signed it, or it is the one the Updates page fetched from a custom
+# update server: slot checks that and the MinUI.zip inside it against the version and checksum the
+# pack gives, and writes the zip out untouched. That is then unpacked and installed as BaseOS
+# installs a MinUI.zip. A pack that does not check out is left as .bad, and System is not touched.
 #
 # UNSLOT_CHIP, which only System/a133p/launch.sh sets, says which chip's packs these are: an
 # A133P's are unslot-<version>-a133p.pak and install through .tmp_update/a133p.sh. Only the
@@ -35,7 +58,6 @@ CHIP="${UNSLOT_CHIP:-h700}"
 [ "$CHIP" = a133p ] && [ ! -f "$SYS/trace-radio.on" ] && unset AGS_RADIO_TRACE AGS_WPA_LOG
 PAKS="unslot-*.pak"
 [ "$CHIP" = h700 ] || PAKS="unslot-*-$CHIP.pak"
-SLOT_BIN="${AGS_SLOT:-/lib/ld-linux-aarch64.so.1 $SYS/slot}"
 # TrimUI's BusyBox sort has no -V; it fails before it reads, so a plain sort still gets the list.
 pak="$(ls -1 "$SD"/$PAKS 2>/dev/null | { sort -V 2>/dev/null || sort; } | tail -n 1)"
 if [ -n "$pak" ]; then
@@ -51,6 +73,9 @@ if [ -n "$pak" ]; then
 		fi
 		if unpack 2>> "$LOGS/update.log" && sh "$SD/.tmp_update/$CHIP.sh" > /dev/null 2>&1; then
 			rm -f "$SD"/$PAKS
+			# slot leaves this for a custom update server's pack, naming the server.
+			[ ! -f "$SD/.unslot-update/from-server" ] ||
+				mv -f "$SD/.unslot-update/from-server" "$SYS/from-server"
 		else
 			echo "$(date '+%F %T') $version did not install; left as $(basename "$pak").bad" >> "$LOGS/update.log"
 			mv -f "$pak" "$pak.bad"
@@ -61,7 +86,7 @@ if [ -n "$pak" ]; then
 		echo "$(date '+%F %T') $(basename "$pak") is not an update unslot signed; left as .bad" >> "$LOGS/update.log"
 		mv -f "$pak" "$pak.bad"
 	fi
-	rm -f "$zip"
+	rm -f "$zip" "$SD/.unslot-update/from-server" "$SD/.unslot-update/custom-pak"
 	sync
 fi
 

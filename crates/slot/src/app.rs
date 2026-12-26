@@ -15,7 +15,7 @@ use slot_store::{
     FF_SPEEDS, RING_MAX, RUN_AHEAD_MAX, SATURATION_MAX, VOLUME_MAX,
 };
 use slot_ui::{
-    draw_empty_slot, draw_flipping_sticker, draw_footer, draw_ground, draw_keyboard,
+    draw_dev_tape, draw_empty_slot, draw_flipping_sticker, draw_footer, draw_ground, draw_keyboard,
     draw_keyboard_legends, draw_slot_name, draw_slot_name_above, ease, footer_ink, repeat_gap,
     shift_down, BezelArt, ButtonLegend, ClockPicker, Draw, FfState, Hud, HudKind, Icon, KeyLayout,
     Keyboard, KeyboardTex, Legend, LetterFaces, LetterPicker, LinkBadge, ListIcon, ListPage,
@@ -48,7 +48,8 @@ use crate::scrape::{EsrbScraper, EsrbView, ScrapeView, Scraper, SsState};
 use crate::services::{Services, ServicesView, SyncProgress, Tailnet, Wanted};
 use crate::side_pages::{Notes, SidePage, Step, ZonePicker};
 use crate::timezone::TimeZone;
-use crate::update::{Part, Stage, Track, Updates, UpdatesView};
+use crate::update::{Ask, Part, Stage, Track, Updates, UpdatesView};
+use crate::update_server::Server;
 use crate::upload::{Landed, Upload};
 use crate::video_mode::{self, VideoMode};
 use crate::wifi::{Busy, Network, Security, Wifi, WifiView};
@@ -533,6 +534,8 @@ pub enum Typing {
     AppName,
     /// Entering a GitHub URL or `owner/repo` to add an external libretro core.
     CustomCoreRepo,
+    /// A repository to take unslot's updates from.
+    UpdateServer,
 }
 
 /// A row on the services page.
@@ -769,6 +772,8 @@ pub struct App {
     states_from_menu: bool,
     menu_tap: Option<(Millis, Option<QuickRow>)>,
     sticker_face: Option<TexId>,
+    /// The tape across the footer of a development build.
+    dev_tape: Option<TexId>,
     about_face: Option<TexId>,
     about_back: bool,
     about_flip: f32,
@@ -1136,6 +1141,7 @@ impl App {
             states_from_menu: false,
             menu_tap: None,
             sticker_face: None,
+            dev_tape: None,
             about_face: None,
             about_back: false,
             about_flip: 0.0,
@@ -1966,9 +1972,6 @@ impl App {
         if self.stretch_choices(platform).len() < 2 {
             hidden.push(QuickRow::Stretch);
         }
-        if self.single_cart() {
-            hidden.push(QuickRow::ExitGame);
-        }
         if !self.has_save_backups || self.hardcore() || self.link_active() {
             hidden.push(QuickRow::SaveBackups);
         }
@@ -2765,6 +2768,10 @@ impl App {
 
     fn random_drawn(&self) -> bool {
         matches!(self.random_wallpaper, RandomDraw::Pick(_))
+    }
+
+    pub fn set_dev_tape(&mut self, face: TexId) {
+        self.dev_tape = Some(face);
     }
 
     pub fn set_sticker_face(&mut self, face: TexId) {
@@ -3589,6 +3596,15 @@ impl App {
         self.state.rewind && self.platform.spec().rewind && !self.hardcore()
     }
 
+    /// Whether Select + X goes to the game: DraStic's and PPSSPP's shims open the emulator's own menu
+    /// on it. Not in kiosk mode, whose games keep to themselves.
+    pub fn game_menu_chord(&self) -> bool {
+        matches!(self.phase, Phase::Playing { .. })
+            && self.in_game_menu.is_none()
+            && !self.kiosk.active
+            && matches!(self.platform, Platform::Nds | Platform::Psp)
+    }
+
     /// Whether L2 and R2 belong to the game, not to rewind and fast forward.
     pub fn game_triggers(&self) -> bool {
         matches!(self.phase, Phase::Playing { .. })
@@ -4316,8 +4332,16 @@ impl App {
     pub fn restart(&mut self) {
         self.save_clock();
         self.settle_saves();
+        self.refuse_upstream_baseos();
         if let Some(power) = &mut self.power {
             power.restart();
+        }
+    }
+
+    /// One copied to the card while slot ran would otherwise go in at the next start.
+    fn refuse_upstream_baseos(&self) {
+        if let Some(root) = &self.root {
+            crate::update::refuse_upstream_baseos(root);
         }
     }
 
@@ -4802,6 +4826,7 @@ impl App {
     pub fn poweroff(&mut self) {
         self.save_clock();
         self.settle_saves();
+        self.refuse_upstream_baseos();
         if let Some(power) = &mut self.power {
             power.poweroff();
         }
@@ -6548,8 +6573,12 @@ impl App {
     }
 
     fn updates_input(&mut self, cursor: usize, action: Action) {
+        if matches!(self.updates_view.ask, Some(Ask::Custom(..) | Ask::Official)) {
+            return self.answer_server(action);
+        }
         let parts = self.updates_view.parts();
-        let n = parts.len();
+        // The last row is the server's.
+        let n = parts.len() + 1;
         let cursor = cursor.min(n - 1);
         let cursor = match action {
             Action::GbaDown(Btn::Up) => (cursor + n - 1) % n,
@@ -6559,8 +6588,30 @@ impl App {
                 cursor
             }
             Action::GbaDown(Btn::X) => {
-                if let Some((version, notes)) = self.release_notes_of(parts[cursor]) {
+                let notes = parts.get(cursor).and_then(|p| self.release_notes_of(*p));
+                if let Some((version, notes)) = notes {
                     self.open_notes(&format!("What's new in {version}"), &notes);
+                }
+                cursor
+            }
+            Action::GbaDown(Btn::A) if cursor == parts.len() => {
+                if self.server_settled() {
+                    match &self.updates_view.server {
+                        Some(_) => self.with_updates(|u| u.ask(Some(Ask::Official))),
+                        None => {
+                            self.phase = Phase::Keyboard {
+                                keys: Keyboard::new(
+                                    KeyLayout::Host,
+                                    "Custom Update Server",
+                                    Some("owner/repo, or an https:// link to a repo with releases"),
+                                    "",
+                                ),
+                                typing: Typing::UpdateServer,
+                                cursor,
+                            };
+                            return;
+                        }
+                    }
                 }
                 cursor
             }
@@ -6576,6 +6627,7 @@ impl App {
                 cursor
             }
             Action::GbaDown(Btn::B) | Action::QuickMenu => {
+                self.with_updates(|u| u.ask(None));
                 self.phase = Phase::QuickMenu {
                     row: QuickRow::Updates,
                 };
@@ -6584,6 +6636,66 @@ impl App {
             _ => return,
         };
         self.phase = Phase::Updates { cursor };
+    }
+
+    /// Whether the update server can be changed: nothing is being looked for or fetched.
+    fn server_settled(&self) -> bool {
+        let v = &self.updates_view;
+        v.ask.is_none()
+            && !v
+                .parts()
+                .into_iter()
+                .filter_map(|p| v.track(p))
+                .any(|t| t.stage == Stage::Checking || t.stage.fetching())
+    }
+
+    /// X changes the update server and not A, which opened the question.
+    fn answer_server(&mut self, action: Action) {
+        let server = match &self.updates_view.ask {
+            Some(Ask::Custom(server, _)) => Some(server.clone()),
+            _ => None,
+        };
+        match action {
+            Action::GbaDown(Btn::X) => self.with_updates(|u| u.use_server(server)),
+            Action::GbaDown(Btn::B) | Action::QuickMenu => self.with_updates(|u| u.ask(None)),
+            _ => {}
+        }
+    }
+
+    /// What changing the update server means, before it is changed.
+    fn server_warning(&self) -> Option<TextPage> {
+        let (title, text, yes) = match self.updates_view.ask.as_ref()? {
+            Ask::Trying(_) => return None,
+            Ask::Custom(server, version) => (
+                "Use a Custom Server?",
+                format!(
+                    "{} has unslot {version}.\n\nunslot does not check builds from there. Only use \
+                     a server you trust: its builds can do anything on this handheld.\n\nGoing \
+                     back to official updates later could break. An official release may not read \
+                     saves and settings a custom build changed, so back up the card first.",
+                    server.label()
+                ),
+                "Use This Server",
+            ),
+            Ask::Official => (
+                "Restore Official Updates?",
+                "Updates will come from unslot's own releases again. If a custom build is \
+                 installed, the latest official release is offered in its place, even if it is an \
+                 older version.\n\nThis could break. An official release may not read saves and \
+                 settings a custom build changed, so back up the card first."
+                    .to_string(),
+                "Restore Official",
+            ),
+        };
+        Some(TextPage {
+            title: title.into(),
+            status: String::new(),
+            lines: slot_ui::wrap_text(&text),
+            legends: vec![
+                Legend::new(ButtonLegend::B, "Cancel"),
+                Legend::new(ButtonLegend::X, yes),
+            ],
+        })
     }
 
     /// The release found for `part`, if it is a newer one that came with notes.
@@ -6610,7 +6722,7 @@ impl App {
             Stage::Ready(_) => "Ready to install".into(),
         };
         let parts = v.parts();
-        let rows: Vec<ListRow> = parts
+        let mut rows: Vec<ListRow> = parts
             .iter()
             .filter_map(|p| v.track(*p).map(|t| (p, t)))
             .map(|(p, t)| ListRow {
@@ -6620,6 +6732,16 @@ impl App {
                 icon: None,
             })
             .collect();
+        rows.push(ListRow {
+            label: "Update Server".into(),
+            detail: match v.server {
+                Some(_) => "Custom".into(),
+                None => "Official".into(),
+            },
+            ..ListRow::default()
+        });
+        let cursor = cursor.min(parts.len());
+        let on_server = cursor == parts.len();
         let stages: Vec<(Part, &Stage)> = parts
             .iter()
             .filter_map(|p| v.track(*p).map(|t| (*p, &t.stage)))
@@ -6633,7 +6755,12 @@ impl App {
         });
         let status = match () {
             _ if fetching.is_some() => fetching.unwrap_or_default(),
+            _ if matches!(v.ask, Some(Ask::Trying(_))) => "Looking for a release there...".into(),
             _ if v.error.is_some() => v.error.clone().unwrap_or_default(),
+            _ if on_server => match &v.server {
+                Some(server) => format!("unslot updates come from {}", server.label()),
+                None => "Updates come from unslot's own releases".into(),
+            },
             _ if stages.iter().any(|(_, s)| matches!(s, Stage::Ready(_))) => {
                 "Installs when the device restarts. Keep the power connected".into()
             }
@@ -6653,21 +6780,29 @@ impl App {
                 .collect::<Vec<_>>()
                 .join("   "),
         };
-        let picked = parts
-            .get(cursor.min(parts.len().saturating_sub(1)))
-            .and_then(|p| v.track(*p));
+        let picked = parts.get(cursor).and_then(|p| v.track(*p));
         let mut legends = vec![back_legend()];
         let notes = parts
-            .get(cursor.min(parts.len().saturating_sub(1)))
+            .get(cursor)
             .is_some_and(|p| self.release_notes_of(*p).is_some());
         if notes {
             legends.push(Legend::new(ButtonLegend::X, "What's New"));
         }
         match picked.map(|t| &t.stage) {
+            None if !self.server_settled() => {}
+            None => legends.push(Legend::new(
+                ButtonLegend::A,
+                match v.server {
+                    Some(_) => "Restore Official",
+                    None => "Use a Custom Server",
+                },
+            )),
             Some(Stage::Checking | Stage::Downloading(..) | Stage::Verifying(_)) => {}
             Some(Stage::Available(version)) => {
                 legends.push(Legend::new(ButtonLegend::Y, "Check Again"));
-                legends.push(Legend::new(ButtonLegend::A, &format!("Download {version}")));
+                let back = v.going_back && parts.get(cursor) == Some(&Part::Unslot);
+                let verb = if back { "Go Back to" } else { "Download" };
+                legends.push(Legend::new(ButtonLegend::A, &format!("{verb} {version}")));
             }
             Some(Stage::Ready(_)) => {
                 legends.push(Legend::new(ButtonLegend::Y, "Check Again"));
@@ -6678,7 +6813,7 @@ impl App {
         ListPage {
             title: "Updates".into(),
             status,
-            cursor: cursor.min(rows.len().saturating_sub(1)),
+            cursor,
             rows,
             legends,
         }
@@ -7531,6 +7666,7 @@ impl App {
                         Phase::Apps
                     }
                     Typing::CustomCoreRepo => Phase::CoreDownloads { cursor },
+                    Typing::UpdateServer => Phase::Updates { cursor },
                     _ => Phase::Networks { cursor, note: None },
                 };
             }
@@ -7551,6 +7687,14 @@ impl App {
                     self.start_github_core_install(text);
                     self.phase = Phase::CoreDownloads { cursor };
                 }
+                Typing::UpdateServer => match Server::parse(&text) {
+                    Ok(server) => {
+                        self.held_dir = None;
+                        self.with_updates(|u| u.try_server(server));
+                        self.phase = Phase::Updates { cursor };
+                    }
+                    Err(e) => self.refuse_keyboard(&e),
+                },
                 Typing::Hostname => {
                     if !crate::baseos::valid_hostname(&text) {
                         self.refuse_keyboard(crate::baseos::HOSTNAME_HINT);
@@ -7801,7 +7945,10 @@ impl App {
             Phase::Services { cursor, note } => Some(PageModel::List(
                 self.services_page(*cursor, note.as_deref()),
             )),
-            Phase::Updates { cursor } => Some(PageModel::List(self.updates_page(*cursor))),
+            Phase::Updates { cursor } => Some(match self.server_warning() {
+                Some(warning) => PageModel::Text(warning),
+                None => PageModel::List(self.updates_page(*cursor)),
+            }),
             Phase::CoreDownloads { cursor } => {
                 Some(PageModel::List(self.core_downloads_page(*cursor)))
             }
@@ -9511,8 +9658,9 @@ impl App {
             return true;
         }
         if platform == Platform::Apps && crate::apps::built_in(stem) {
-            // Files walks the whole card and runs any script on it as a port, so a kiosk has none.
-            return stem != crate::apps::FILES
+            // Files walks the whole card and runs any script on it as a port, and Browser opens the
+            // whole web, so a kiosk has neither.
+            return ![crate::apps::FILES, crate::apps::BROWSER].contains(&stem)
                 && self.kiosk.allows_platform(Platform::Apps)
                 && !self
                     .kiosk
@@ -10172,6 +10320,7 @@ impl App {
         let v = &self.updates_view;
         v.parts()
             .into_iter()
+            .filter(|p| !(v.going_back && *p == Part::Unslot))
             .find_map(|part| match &v.track(part)?.stage {
                 Stage::Available(version) => Some(format!(
                     "{} {version} is out · SELECT to update",
@@ -10835,6 +10984,7 @@ impl App {
                         slot_ui::draw_letter_picker(self.canvas(), picker, faces, self.now(), out);
                     }
                 }
+                self.draw_tape(out);
                 draw_footer(
                     self.canvas(),
                     self.gauge(),
@@ -10918,6 +11068,7 @@ impl App {
                     slot_ui::draw_trophy_strip(&tex, &tiers, &row, out);
                     draw_empty_slot(canvas, self.slot_faces, out);
                     self.draw_trophy_labels(1.0, out);
+                    self.draw_tape(out);
                     draw_footer(
                         canvas,
                         self.gauge(),
@@ -10983,6 +11134,7 @@ impl App {
                     draw_slot_name(canvas, self.shelf_platform, 1.0, out);
                     slot_ui::draw_slot_title(canvas, self.shelf_title, self.title_alpha(), out);
                 }
+                self.draw_tape(out);
                 draw_footer(
                     canvas,
                     self.gauge(),
@@ -11000,6 +11152,7 @@ impl App {
                     draw_keyboard(canvas, self.menu_ground(), tex, keys, out);
                     if !keys.help() {
                         draw_empty_slot(canvas, self.slot_faces, out);
+                        self.draw_tape(out);
                         draw_keyboard_legends(canvas, tex, out);
                     }
                 } else {
@@ -11241,8 +11394,15 @@ impl App {
         }
     }
 
+    fn draw_tape(&self, out: &mut Vec<Draw>) {
+        if let Some(tape) = self.dev_tape {
+            draw_dev_tape(self.canvas(), tape, out);
+        }
+    }
+
     fn draw_list_page_screen(&self, out: &mut Vec<Draw>) {
         slot_ui::draw_menu_ground(self.canvas(), self.menu_ground(), out);
+        self.draw_tape(out);
         if let Some((tex, w, h)) = self.page_face {
             let canvas = self.canvas();
             let at = (
@@ -11266,12 +11426,15 @@ impl App {
     /// The throbber on the row of a download being verified, which has no count to show.
     fn draw_update_throbber(&self, page: (f32, f32), cursor: usize, out: &mut Vec<Draw>) {
         let v = &self.updates_view;
+        if self.server_warning().is_some() {
+            return;
+        }
         let rows = || {
             [Part::Unslot, Part::BaseOs]
                 .into_iter()
                 .filter_map(|p| v.track(p))
         };
-        let n = rows().count();
+        let n = rows().count() + 1;
         for (row, t) in rows().enumerate() {
             if let Stage::Verifying(_) = t.stage {
                 let cursor = cursor.min(n - 1);
@@ -11297,16 +11460,19 @@ impl App {
         let row = match &self.phase {
             Phase::Playing { cart } if self.footer > 0.0 => {
                 self.draw_seated_mouth(cart, out);
+                self.draw_tape(out);
                 self.in_game_menu_shown().or(self.footer_row)
             }
             // The carousel menu is not a game, so the mouth stays empty, in the
             // same place the shelf already had it.
             Phase::QuickMenu { row } => {
                 draw_empty_slot(self.canvas(), self.slot_faces, out);
+                self.draw_tape(out);
                 Some(*row)
             }
             Phase::About => {
                 draw_empty_slot(self.canvas(), self.slot_faces, out);
+                self.draw_tape(out);
                 self.draw_about_legend(out);
                 return;
             }
@@ -11332,6 +11498,7 @@ impl App {
         if self.framed_panel() && self.screen > 0.0 {
             self.draw_seated_mouth(cart, out);
         }
+        self.draw_tape(out);
         draw_footer(
             self.canvas(),
             self.gauge(),
@@ -11790,9 +11957,6 @@ impl App {
     }
 
     fn eject(&mut self) {
-        if self.single_cart() {
-            return self.refuse();
-        }
         self.eject_overlay = match self.layout() {
             Layout::Framed => self.overlay_slide(),
             Layout::Native => 0.0,

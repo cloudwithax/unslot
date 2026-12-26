@@ -5,7 +5,8 @@
  * as struct unslot_bridge, which both map, and a socket slot asks over, a byte at a time:
  *
  *   'r'  let the emulator draw one more frame, then answer 'f' with its picture, its sound since
- *        the last and the pad for the next in the memory
+ *        the last and the pad for the next in the memory; with the last picture again if it is
+ *        only waiting for a button
  *   's'  save the emulator's state, 'l' load it, where slot knows to find it; 'k' once done
  *   'q'  close the emulator, which saves the game as its own Quit would
  *
@@ -44,6 +45,8 @@ struct unslot_bridge {
 
 /* A frame later than this is not coming: slot hears so rather than wait for good. */
 #define BRIDGE_PATIENCE_MS 4000
+/* An emulator that has drawn nothing for this long and still reads its pad is waiting for it. */
+#define BRIDGE_IDLE_MS 30
 /* How many frames a save or load is given after its key is let go of. */
 #define BRIDGE_HOTKEY_FRAMES 4
 
@@ -53,6 +56,12 @@ static pthread_mutex_t bridge_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t bridge_moved = PTHREAD_COND_INITIALIZER;
 /* Frames shown, and frames slot has let the emulator go on to. */
 static unsigned bridge_shown, bridge_allowed;
+/* The last frame slot was given, the size of the last shown, and when slot asked for the one it
+ * is waiting for, 0 while it is not, and whether that one is not coming. */
+static unsigned bridge_given;
+static int bridge_width, bridge_height;
+static double bridge_asked;
+static int bridge_idled;
 static atomic_int bridge_closing;
 /* The save or load waiting to be pressed for, 0 for none, and the frame its key was let go on. */
 static atomic_int bridge_key;
@@ -108,8 +117,8 @@ static void bridge_deadline(struct timespec *t, int ms) {
  * on to the next. */
 static void bridge_present(int width, int height) {
 	pthread_mutex_lock(&bridge_lock);
-	bridge->width = width;
-	bridge->height = height;
+	bridge_width = width;
+	bridge_height = height;
 	bridge_shown++;
 	pthread_cond_broadcast(&bridge_moved);
 	while (bridge_allowed < bridge_shown && !bridge_quitting())
@@ -117,29 +126,53 @@ static void bridge_present(int width, int height) {
 	pthread_mutex_unlock(&bridge_lock);
 }
 
-/* Lets the emulator draw one more frame and waits for it; 0 if it never came. */
-static int bridge_step(void) {
-	struct timespec until;
-	bridge_deadline(&until, BRIDGE_PATIENCE_MS);
-	pthread_mutex_lock(&bridge_lock);
-	unsigned want = bridge_shown + 1;
-	bridge_allowed = bridge_shown;
-	pthread_cond_broadcast(&bridge_moved);
-	int r = 0;
-	while (bridge_shown < want && r == 0 && !bridge_quitting())
-		r = pthread_cond_timedwait(&bridge_moved, &bridge_lock, &until);
-	int came = bridge_shown >= want;
-	pthread_mutex_unlock(&bridge_lock);
-	return came;
-}
-
-static double bridge_pulled;
-
 static double bridge_now(void) {
 	struct timespec t;
 	clock_gettime(CLOCK_MONOTONIC, &t);
 	return t.tv_sec + t.tv_nsec / 1e9;
 }
+
+/* From where the emulator finds nothing new on its pad: DraStic's menu draws only once a button
+ * is pressed, which slot could not pass on while it waited for a frame. */
+__attribute__((unused)) static void bridge_idle(void) {
+	pthread_mutex_lock(&bridge_lock);
+	if (bridge_asked && bridge_now() - bridge_asked >= BRIDGE_IDLE_MS / 1000.0) {
+		bridge_idled = 1;
+		pthread_cond_broadcast(&bridge_moved);
+	}
+	pthread_mutex_unlock(&bridge_lock);
+}
+
+/* The last frame shown is slot's, with bridge_lock held. */
+static void bridge_give(void) {
+	bridge->width = bridge_width;
+	bridge->height = bridge_height;
+	bridge_given = bridge_shown;
+}
+
+/* Lets the emulator draw one more frame and waits for it, unless one came after slot stopped
+ * waiting; 0 if it never came, 2 if the emulator is waiting for a button instead. */
+static int bridge_step(void) {
+	struct timespec until;
+	bridge_deadline(&until, BRIDGE_PATIENCE_MS);
+	pthread_mutex_lock(&bridge_lock);
+	int r = 0;
+	if (bridge_shown == bridge_given) {
+		bridge_allowed = bridge_shown;
+		bridge_idled = 0;
+		bridge_asked = bridge_now();
+		pthread_cond_broadcast(&bridge_moved);
+		while (bridge_shown == bridge_given && !bridge_idled && r == 0 && !bridge_quitting())
+			r = pthread_cond_timedwait(&bridge_moved, &bridge_lock, &until);
+		bridge_asked = 0;
+	}
+	int came = bridge_shown != bridge_given ? 1 : bridge_idled ? 2 : 0;
+	bridge_give();
+	pthread_mutex_unlock(&bridge_lock);
+	return came;
+}
+
+static double bridge_pulled;
 
 /* `since` seconds of the emulator's sound into the memory, as stereo 16-bit. */
 static void bridge_pull(double since) {
@@ -221,8 +254,10 @@ static void bridge_close(void) {
 static int bridge_press(int op) {
 	atomic_store(&bridge_key_up, 0);
 	atomic_store(&bridge_key, op);
-	for (int i = 0; i < 120; i++) {
-		if (!bridge_step())
+	for (int i = 0, idle = 0; i < 120; i++) {
+		int came = bridge_step();
+		/* In its menu the emulator takes no save or load. */
+		if (!came || (came == 2 && ++idle == 30))
 			return 0;
 		bridge_pull(1.0 / bridge_fps);
 		if (atomic_load(&bridge_key_up) &&
@@ -238,6 +273,7 @@ static void *bridge_serve(void *unused) {
 	pthread_mutex_lock(&bridge_lock);
 	while (bridge_shown == 0)
 		pthread_cond_wait(&bridge_moved, &bridge_lock);
+	bridge_give();
 	pthread_mutex_unlock(&bridge_lock);
 	char hello = 'h';
 	if (write(bridge_sock, &hello, 1) != 1)

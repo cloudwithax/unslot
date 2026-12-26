@@ -370,6 +370,9 @@ tasks:
     status:
       - test -f vendor/drastic/drastic.manifest
       - test -f vendor/drastic/libs/libunslot-drastic.so
+      - >-
+        for f in tools/drastic/* tools/bridge/bridge.h; do
+        test vendor/drastic/libs/libunslot-drastic.so -nt "$f" || exit 1; done
     cmds:
       - task: device:sh
         vars:
@@ -401,6 +404,9 @@ tasks:
       - test -f vendor/ppsspp/ppsspp.manifest
       - test -f vendor/ppsspp/PPSSPPSDL
       - test -f vendor/ppsspp/libs/libunslot-ppsspp.so
+      - >-
+        for f in tools/ppsspp/* tools/bridge/bridge.h vendor/drastic/libs/libSDL2-2.0.so.0; do
+        test vendor/ppsspp/libs/libunslot-ppsspp.so -nt "$f" || exit 1; done
     cmds:
       - |
         set -eu
@@ -414,6 +420,20 @@ tasks:
         fi
       - file vendor/ppsspp/PPSSPPSDL | grep -q aarch64
       - file vendor/ppsspp/libs/libunslot-ppsspp.so | grep -q aarch64
+
+  browser:
+    desc: >-
+      Build the web browser from the unslot-browser checkout beside this one into vendor/browser.
+      It takes hours, so nothing depends on it: a tree has the browser if vendor/browser is there
+    vars:
+      SRC: '{{.SRC | default "../unslot-browser"}}'
+    cmds:
+      - '{{.SRC}}/tools/arm64/build.sh'
+      - '{{.SRC}}/tools/arm64/package.sh'
+      - mkdir -p vendor
+      - rm -rf vendor/browser
+      - cp -R {{.SRC}}/dist/arm64/browser vendor/browser
+      - file vendor/browser/unslot-browser | grep -q aarch64
 
   portmaster:
     desc: >-
@@ -460,8 +480,8 @@ tasks:
   pico8:
     desc: >-
       Build libunslot-pico8.so and libunslot-pico8-64.so, the 32-bit and 64-bit ARM shims slot
-      preloads into the owner's PICO-8, against BaseOS's glibc in Ubuntu 22.04 boxes, or with ARM
-      compilers on this one
+      preloads into the owner's PICO-8, against BaseOS's glibc in Ubuntu 22.04 boxes, or with zig
+      on this one
     status:
       - test -f vendor/pico8/libunslot-pico8.so
       - test vendor/pico8/libunslot-pico8.so -nt tools/pico8/sdl.c
@@ -472,7 +492,7 @@ tasks:
     cmds:
       - |
         set -eu
-        if command -v arm-linux-gnueabihf-gcc >/dev/null 2>&1 || command -v zig >/dev/null 2>&1; then
+        if command -v zig >/dev/null 2>&1; then
           sh tools/pico8/build.sh vendor/pico8/libunslot-pico8.so
         else
           docker run --rm --platform linux/arm/v7 -v "$PWD":/src -w /src ubuntu:22.04 sh -c \
@@ -481,7 +501,7 @@ tasks:
         fi
       - |
         set -eu
-        if command -v aarch64-linux-gnu-gcc >/dev/null 2>&1 || command -v zig >/dev/null 2>&1; then
+        if command -v zig >/dev/null 2>&1; then
           sh tools/pico8/build.sh vendor/pico8/libunslot-pico8-64.so aarch64
         else
           docker run --rm --platform linux/arm64 -v "$PWD":/src -w /src ubuntu:22.04 sh -c \
@@ -710,7 +730,7 @@ tasks:
         # container the build runs in; on an aarch64 machine the job's own environment has it,
         # as it does in CI.
         keys=""
-        for k in UNSLOT_SS_DEVID UNSLOT_SS_DEVPASSWORD; do
+        for k in UNSLOT_SS_DEVID UNSLOT_SS_DEVPASSWORD UNSLOT_DEV; do
           eval "v=\${$k:-}"
           if [ -n "$v" ]; then keys="$keys -e $k"; fi
         done
@@ -741,6 +761,13 @@ tasks:
       - tools/target-cap/target-cap.sh
       - file target-device/device/slot | grep -q aarch64
       - 'echo "built target-device/device/slot"'
+
+  build:boat:
+    desc: >-
+      Quick H700 build of slot in a Boat sandbox, for trying a change on a handheld: the
+      device-dev profile, to target-device/device-dev/slot. Never for a release
+    cmds:
+      - sh tools/boat/build.sh
 
   bench:device:
     desc: Build core_bench, slot-retro's headless core benchmark, for the H700. It never ships
@@ -822,6 +849,16 @@ tasks:
         cp vendor/ppsspp/LICENSE.TXT "{{.OUT}}/System/licenses/ppsspp-LICENSE.txt"
       - |
         set -eu
+        # The web browser beside card/System/browser's launcher, with its licences, on the H700 SDL
+        # DraStic runs on. Only if task browser built it.
+        if test -d vendor/browser; then
+          cp -R vendor/browser/. "{{.OUT}}/System/browser/"
+          cp vendor/drastic/libs/libSDL2-2.0.so.0 "{{.OUT}}/System/browser/libs/"
+        else
+          echo "no vendor/browser: this tree has no browser (task browser builds it)"
+        fi
+      - |
+        set -eu
         # PortMaster's runtime and tools beside the control.txt and harbourmaster
         # card/System/PortMaster gave it, for ports from PortMaster, with the H700 SDL DraStic runs
         # on, which they run on too, and the arm64 + armhf libraries, Python 3.10 and CLI tools
@@ -897,7 +934,8 @@ tasks:
     desc: >-
       Build the update from a fresh device tree: PACK (default ./MinUI.zip), which BaseOS installs
       at the root of a card running slot, and unslot-<version>.pak, the same zip signed with the
-      release key in UNSLOT_PAK_KEY, which is what unslot itself installs
+      release key in UNSLOT_PAK_KEY, which is what unslot itself installs. UNSLOT_DEV=1 makes a
+      development build, which needs no key and installs from a custom update server
     vars:
       OUT: '{{.OUT | default "dist-device"}}'
       PACK: '{{.PACK | default "MinUI.zip"}}'
@@ -915,12 +953,10 @@ tasks:
   dist:pak:
     desc: >-
       Sign the update zip PACK as unslot-<version>.pak, the version from the tree OUT, with the
-      release key: UNSLOT_PAK_KEY, the key's 32-byte seed in hex
+      release key: UNSLOT_PAK_KEY, the key's 32-byte seed in hex. Not needed with UNSLOT_DEV set
     vars:
       OUT: '{{.OUT | default "dist-device"}}'
       PACK: '{{.PACK | default "MinUI.zip"}}'
-    requires:
-      vars: [UNSLOT_PAK_KEY]
     env:
       UNSLOT_PAK_KEY: '{{.UNSLOT_PAK_KEY}}'
     cmds:
@@ -1030,6 +1066,8 @@ tasks:
       # way of the A133P one, which links its own PowerVR SDL2; a legacy uppercase PPSSPP folder,
       # which vfat's short names make unreachable as System/ppsspp, goes too.
       - rm -rf {{.OUT}}/System/ppsspp {{.OUT}}/System/PPSSPP {{.OUT}}/System/licenses/ppsspp.manifest {{.OUT}}/System/licenses/ppsspp-LICENSE.txt
+      # The browser runs on the H700's SDL.
+      - rm -rf {{.OUT}}/System/browser
       - |
         set -eu
         # Standalone PPSSPP-SDL built for the PowerVR, beside card/System/ppsspp's launcher and
@@ -1089,6 +1127,11 @@ tasks:
       - for f in PPSSPPSDL assets libs; do adb push "vendor/ppsspp/$f" '{{.SD}}/System/ppsspp/'; done
       - adb push vendor/ppsspp/ppsspp.manifest '{{.SD}}/System/licenses/'
       - adb push vendor/ppsspp/LICENSE.TXT '{{.SD}}/System/licenses/ppsspp-LICENSE.txt'
+      - |
+        if test -d vendor/browser; then
+          adb push vendor/browser/. '{{.SD}}/System/browser/'
+          adb push vendor/drastic/libs/libSDL2-2.0.so.0 '{{.SD}}/System/browser/libs/'
+        fi
       - adb push vendor/portmaster/PortMaster/. '{{.SD}}/System/PortMaster/'
       - adb shell 'mkdir -p {{.SD}}/System/PortMaster/libs.aarch64 {{.SD}}/System/PortMaster/libs.armhf {{.SD}}/System/bin {{.SD}}/System/libexec {{.SD}}/System/share {{.SD}}/System/python3'
       - adb push vendor/drastic/libs/libSDL2-2.0.so.0 '{{.SD}}/System/PortMaster/libs.aarch64/'

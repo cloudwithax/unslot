@@ -19,6 +19,11 @@ fn press(a: &mut App, btn: Btn) {
 }
 
 #[test]
+fn an_arrow_between_steps_is_kept_as_one_the_font_has() {
+    assert_eq!(plain("Open Settings → **Power**"), "Open Settings > Power");
+}
+
+#[test]
 fn headings_bullets_and_emphasis_lose_their_marks() {
     let md = "# unslot v2.21.0\n\n## Added\n\n* **Time zone** under `Date & Time`\n- Nested\n  - _deeper_ one\n1. First\n\n> A quote\n";
     assert_eq!(

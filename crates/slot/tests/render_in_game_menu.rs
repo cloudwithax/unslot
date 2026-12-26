@@ -82,7 +82,7 @@ fn the_in_game_menu_darkens_the_game_and_screen_leaves_it_bare() {
     run_for(&mut f, &mut input, 0.4);
     assert_eq!(f.app().in_game_menu(), Some(QuickRow::Resume));
     let top = composed(&mut f, &mut c, "top");
-    for btn in [Btn::Down, Btn::Down, Btn::A, Btn::A] {
+    for btn in [Btn::Down, Btn::Down, Btn::Down, Btn::A, Btn::A] {
         tap(&mut f, &mut input, btn);
     }
     run_for(&mut f, &mut input, 0.3);

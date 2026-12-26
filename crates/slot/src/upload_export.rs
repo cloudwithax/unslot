@@ -18,7 +18,7 @@ pub const LOG_TAIL: u64 = 2 << 20;
 /// What a backup leaves out, as paths from the card's root: a folder takes all in it. The page
 /// has no sign-in, so whatever it hands out must not be a way into an account, the Wi-Fi, a
 /// tunnel, or the kiosk lock. Restoring a backup means signing in again.
-pub const WITHHELD: [&str; 8] = [
+pub const WITHHELD: [&str; 9] = [
     "Config/romm.conf",
     "Config/screenscraper.conf",
     "Config/retroachievements.conf",
@@ -27,6 +27,7 @@ pub const WITHHELD: [&str; 8] = [
     "Config/kiosk.conf",
     "Config/wireguard",
     "Config/syncthing",
+    "Config/browser",
 ];
 const SHOTS_MAX: usize = 300;
 const LEFT_OUT: &str = "[line left out: it looked like a credential]";

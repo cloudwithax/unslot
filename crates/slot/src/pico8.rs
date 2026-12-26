@@ -708,8 +708,21 @@ fn encode_png(rgba: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
     Some(out)
 }
 
-const DEV: &str = "/dev/input";
-const SYS: &str = "/sys/class/input";
+pub const DEV: &str = "/dev/input";
+pub const SYS: &str = "/sys/class/input";
+
+const BUTTONS: [(&str, Btn); 10] = [
+    ("a", Btn::B),
+    ("b", Btn::A),
+    ("x", Btn::Y),
+    ("y", Btn::X),
+    ("back", Btn::Select),
+    ("start", Btn::Start),
+    ("leftshoulder", Btn::L1),
+    ("rightshoulder", Btn::R1),
+    ("lefttrigger", Btn::L2),
+    ("righttrigger", Btn::R2),
+];
 
 /// What SDL learns of a pad from sysfs, enough to name it in a `SDL_GAMECONTROLLERCONFIG` line.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
@@ -799,22 +812,22 @@ impl Pad {
     /// them by where they sit: its `a` is the bottom face button, which PICO-8 takes for O, and
     /// `b` the right one, PICO-8's X.
     pub fn mapping(&self, btn: fn(u16) -> Option<Btn>, stick: Option<[u16; 4]>) -> Option<String> {
+        let sticks = [("leftx", 0), ("lefty", 1)];
+        self.line(btn, stick, &BUTTONS, &sticks)
+    }
+
+    /// A line naming `buttons`, and each of `sticks` by where it is in `stick`.
+    pub fn line(
+        &self,
+        btn: fn(u16) -> Option<Btn>,
+        stick: Option<[u16; 4]>,
+        buttons: &[(&str, Btn)],
+        sticks: &[(&str, usize)],
+    ) -> Option<String> {
         let code_of = |b: Btn| self.keys.iter().copied().find(|&code| btn(code) == Some(b));
         let mut fields = vec![self.guid(), self.name.replace(',', " ")];
-        let buttons = [
-            ("a", Btn::B),
-            ("b", Btn::A),
-            ("x", Btn::Y),
-            ("y", Btn::X),
-            ("back", Btn::Select),
-            ("start", Btn::Start),
-            ("leftshoulder", Btn::L1),
-            ("rightshoulder", Btn::R1),
-            ("lefttrigger", Btn::L2),
-            ("righttrigger", Btn::R2),
-        ];
         let mut mapped = 0;
-        for (field, b) in buttons {
+        for &(field, b) in buttons {
             if let Some(index) = code_of(b).and_then(|code| self.button(code)) {
                 fields.push(format!("{field}:b{index}"));
                 mapped += 1;
@@ -839,10 +852,9 @@ impl Pad {
                 }
             }
         }
-        if let Some([x, y, _, _]) = stick {
-            if let (Some(x), Some(y)) = (self.axis(x), self.axis(y)) {
-                fields.push(format!("leftx:a{x}"));
-                fields.push(format!("lefty:a{y}"));
+        for &(field, at) in sticks {
+            if let Some(axis) = stick.and_then(|s| self.axis(s[at])) {
+                fields.push(format!("{field}:a{axis}"));
             }
         }
         fields.push("platform:Linux".into());
@@ -853,6 +865,14 @@ impl Pad {
 /// Every pad slot reads, with its device node and SDL mapping line. BaseOS runs no udev, so
 /// nothing tags a node as a joystick for SDL to find: SDL_JOYSTICK_DEVICE names them instead.
 pub fn controllers(dev: &Path, sys: &Path) -> Vec<(PathBuf, String)> {
+    controllers_by(dev, sys, Pad::mapping)
+}
+
+/// What slot reads a pad's key codes with, and where its sticks are.
+type Line = fn(&Pad, fn(u16) -> Option<Btn>, Option<[u16; 4]>) -> Option<String>;
+
+/// `controllers`, each pad's mapping line made by `line`.
+pub fn controllers_by(dev: &Path, sys: &Path, line: Line) -> Vec<(PathBuf, String)> {
     use crate::input::evdev;
     let mut out: Vec<(PathBuf, String)> = Vec::new();
     for node in evdev::pick_devices(dev, sys) {
@@ -869,7 +889,7 @@ pub fn controllers(dev: &Path, sys: &Path) -> Vec<(PathBuf, String)> {
             _ => evdev::code_to_btn,
         };
         let abs = std::fs::read_to_string(device.join("capabilities/abs")).unwrap_or_default();
-        let Some(line) = pad.mapping(btn, crate::input::stick::layout(&abs)) else {
+        let Some(line) = line(&pad, btn, crate::input::stick::layout(&abs)) else {
             continue;
         };
         if !out.iter().any(|(_, l)| *l == line) {

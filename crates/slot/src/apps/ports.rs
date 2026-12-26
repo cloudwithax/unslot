@@ -15,6 +15,8 @@ pub const DRASTIC: &str = "System/drastic/launch.sh";
 pub const PPSSPP: &str = "System/ppsspp/launch.sh";
 /// The script that runs a cart, or Splore, in the owner's PICO-8, which slot drives.
 pub const PICO8: &str = "System/pico8/launch.sh";
+/// The script that runs the browser, with slot gone as for a port.
+pub const BROWSER: &str = "System/browser/launch.sh";
 
 /// The scripts in `Ports`, in name order.
 pub fn scripts(root: &Path) -> Vec<PathBuf> {

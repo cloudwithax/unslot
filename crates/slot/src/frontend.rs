@@ -472,6 +472,14 @@ impl Frontend {
         let back = hint_face("B", "Back");
         let tex = compositor.create_texture(back.w, back.h, &back.rgba);
         self.session.app_mut().set_clock_back_face((tex, back.w));
+        if crate::update::DEV {
+            let root = self.session.app().root();
+            let version = root.and_then(crate::update::installed_version);
+            let version = version.unwrap_or_default();
+            let tape = slot_ui::dev_tape_face(&format!("DEV BUILD {version}"));
+            let id = compositor.create_texture(tape.w, tape.h, &tape.rgba);
+            self.session.app_mut().set_dev_tape(id);
+        }
         let star = slot_ui::star_face(slot_ui::STAR_SCALE, slot_ui::STAR_INK);
         let id = compositor.texture_nearest(star.w, star.h, &star.rgba);
         self.session.app_mut().set_star_face(id, star.w, star.h);

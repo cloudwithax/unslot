@@ -1,0 +1,53 @@
+--- a/src/core/linux/SDL_evdev.c
++++ b/src/core/linux/SDL_evdev.c
+@@ -304,6 +304,41 @@ int SDL_EVDEV_GetDeviceCount(int device_class)
+     return count;
+ }
+ 
++#ifndef SDL_USE_LIBUDEV
++/* Without udev nothing says that gptokeyb has made its keyboard, which it does as a port starts,
++   so look for it once a second until it is there. Only for ports, which SDL_JOYSTICK_DEVICE is
++   set for. */
++static void SDL_EVDEV_find_fake_keyboard(void)
++{
++    static Uint32 next = 0;
++    Uint32 now = SDL_GetTicks();
++    int i;
++
++    if (_this->first || !SDL_GetHint(SDL_HINT_JOYSTICK_DEVICE) || !SDL_TICKS_PASSED(now, next)) {
++        return;
++    }
++    next = now + 1000;
++
++    for (i = 0; i < 32; ++i) {
++        char path[32];
++        char name[64] = "";
++        int fd;
++
++        SDL_snprintf(path, sizeof(path), "/dev/input/event%d", i);
++        fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
++        if (fd < 0) {
++            continue;
++        }
++        ioctl(fd, EVIOCGNAME(sizeof(name) - 1), name);
++        close(fd);
++        if (SDL_strcmp(name, "Fake Keyboard") == 0) {
++            SDL_EVDEV_device_added(path, SDL_UDEV_DEVICE_KEYBOARD | SDL_UDEV_DEVICE_MOUSE);
++            return;
++        }
++    }
++}
++#endif
++
+ void SDL_EVDEV_Poll(void)
+ {
+     struct input_event events[32];
+@@ -320,6 +355,8 @@ void SDL_EVDEV_Poll(void)
+ 
+ #ifdef SDL_USE_LIBUDEV
+     SDL_UDEV_Poll();
++#else
++    SDL_EVDEV_find_fake_keyboard();
+ #endif
+ 
+     SDL_EVDEV_kbd_update(_this->kbd);

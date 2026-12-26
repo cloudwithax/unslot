@@ -347,8 +347,22 @@ int SDL_PollEvent(SDL_Event *e) {
 	return real(e);
 }
 
+/* Whether PPSSPP's own menu is up, on a window with room above and below the game: it paints the
+ * whole window, where a game leaves that room black and a message is never as wide as a row. */
+static int menu_shown(int w, int margin, GLenum format) {
+	static uint8_t row[2048 * 4];
+	if (margin < 2 || w > 2048)
+		return 0;
+	glReadPixels(0, margin / 2, w, 1, format, GL_UNSIGNED_BYTE, row);
+	for (int x = 0; x < w; x += 8)
+		if (!(row[x * 4] | row[x * 4 + 1] | row[x * 4 + 2]))
+			return 0;
+	return 1;
+}
+
 /* The game's picture, read back from the frame PPSSPP would show and handed to slot instead: the
- * 16:9 the card's ppsspp.ini crops the PSP's screen to, as large as the window fits it. */
+ * 16:9 the card's ppsspp.ini crops the PSP's screen to, as large as the window fits it, or the
+ * whole window for PPSSPP's own menu. */
 static void bridged_swap(SDL_Window *window) {
 	static uint8_t *px;
 	static size_t cap;
@@ -361,14 +375,6 @@ static void bridged_swap(SDL_Window *window) {
 	}
 	if (cw <= 0 || ch <= 0 || (long)cw * ch > BRIDGE_MAX_PIXELS || bridge_quitting())
 		return;
-	size_t len = (size_t)cw * ch * 4;
-	if (len > cap) {
-		free(px);
-		px = malloc(len);
-		cap = px ? len : 0;
-	}
-	if (!px)
-		return;
 	static int read_bgra;
 	if (!read_bgra) {
 		const char *exts = (const char *)glGetString(GL_EXTENSIONS);
@@ -380,11 +386,24 @@ static void bridged_swap(SDL_Window *window) {
 	if (prev_fbo != 0)
 		glBindFramebuffer(GL_FRAMEBUFFER, 0);
 	glPixelStorei(GL_PACK_ALIGNMENT, 4);
-	glReadPixels((w - cw) / 2, (h - ch) / 2, cw, ch,
-			read_bgra > 0 ? UNSLOT_GL_BGRA_EXT : GL_RGBA, GL_UNSIGNED_BYTE, px);
+	GLenum format = read_bgra > 0 ? UNSLOT_GL_BGRA_EXT : GL_RGBA;
+	if ((long)w * h <= BRIDGE_MAX_PIXELS && menu_shown(w, (h - ch) / 2, format)) {
+		cw = w;
+		ch = h;
+	}
+	size_t len = (size_t)cw * ch * 4;
+	if (len > cap) {
+		free(px);
+		px = malloc(len);
+		cap = px ? len : 0;
+	}
+	if (px)
+		glReadPixels((w - cw) / 2, (h - ch) / 2, cw, ch, format, GL_UNSIGNED_BYTE, px);
 	glPixelStorei(GL_PACK_ALIGNMENT, prev_pack);
 	if (prev_fbo != 0)
 		glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev_fbo);
+	if (!px)
+		return;
 	uint32_t *f = bridge_frame();
 	if (read_bgra > 0) {
 		for (int y = 0; y < ch; y++) {

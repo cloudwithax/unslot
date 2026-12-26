@@ -177,6 +177,8 @@ syncthing_on() {
 	printf '%s\n' "$pw" | "$SVC/syncthing" generate --home="$home" --gui-user=root \
 		--gui-password=- --no-port-probing > "$RUN/slot-syncthing.log" 2>&1 ||
 		{ echo "could not set up $home" >&2; return 1; }
+	# It can exit partway through a second save, whose unfinished file nothing else removes.
+	/bin/rm -f "$home"/.syncthing.tmp.*
 	# Folders added on the web page go on the card rather than in BaseOS's small root, and the
 	# card's FAT has no permissions to keep in step.
 	sed -i "/<folder id=\"\" label=\"\"/{s|path=\"[^\"]*\"|path=\"$root\"|;s|ignorePerms=\"false\"|ignorePerms=\"true\"|}" \

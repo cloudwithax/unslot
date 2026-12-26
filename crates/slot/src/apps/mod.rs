@@ -170,13 +170,16 @@ pub struct Apps {
 
 /// Whether `stem` names one of the built-in apps rather than a port.
 pub fn built_in(stem: &str) -> bool {
-    BUILT_IN.iter().any(|b| b.0 == stem)
+    stem == BROWSER || BUILT_IN.iter().any(|b| b.0 == stem)
 }
 
 /// The app that walks the whole card, and runs any script on it as a port.
 pub const FILES: &str = BUILT_IN[0].0;
 
-/// The Apps shelf, the built-in apps, then the Ports shelf, the ports. A built-in app has no
+/// The browser, a program of its own (crate::browser), on the Apps shelf when the card has it.
+pub const BROWSER: &str = "Browser";
+
+/// The Apps shelf, the built-in apps and the browser, then the Ports shelf, the ports. An app has no
 /// file; each can have a label in `Labels/APPS` or `Labels/PORTS`, named as the shelf names it.
 pub fn carts(root: &Path) -> Vec<Cart> {
     let cart = |platform: Platform, stem: String, rom: PathBuf| {
@@ -193,7 +196,9 @@ pub fn carts(root: &Path) -> Vec<Cart> {
     };
     BUILT_IN
         .iter()
-        .map(|b| cart(Platform::Apps, b.0.to_string(), PathBuf::new()))
+        .map(|b| b.0)
+        .chain(crate::browser::installed(root).then_some(BROWSER))
+        .map(|name| cart(Platform::Apps, name.to_string(), PathBuf::new()))
         .chain(
             ports::scripts(root)
                 .into_iter()
@@ -220,6 +225,10 @@ impl Apps {
         };
         if !cart.rom.as_os_str().is_empty() {
             let done = apps.port(&cart.rom);
+            return (apps, done);
+        }
+        if cart.stem == BROWSER {
+            let done = apps.port(&root.join(ports::BROWSER));
             return (apps, done);
         }
         let Some(&(name, dir, only, style)) = BUILT_IN.iter().find(|b| b.0 == cart.stem) else {

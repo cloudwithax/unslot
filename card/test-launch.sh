@@ -237,3 +237,45 @@ printf '%s' "$TMP/card/Ports/Loader.sh" > "$TMP/card/.unslot-port"
 [ -z "$(cat "$TMP/card/Ports/loader" 2>/dev/null)" ] || fail "a port was given the libGL shim"
 
 echo "launch: all passed"
+
+# A shelf OS image slot has checked: its migrator takes the launcher's place, away from the card
+# and before an update pack is looked at, and is given the image, the payload and the card. If it
+# gives up, the next start is a plain one, and what it said is kept.
+setup
+cat > "$TMP/migrate" <<EOF
+#!/bin/sh
+printf '%s\n' "\$@" "\$PWD" > "$TMP/migrated"
+echo battery low
+exit 1
+EOF
+cat > "$TMP/os-slot" <<EOF
+#!/bin/sh
+echo "ran \$1" >> "$TMP/asked"
+[ "\$1" = --os-image ] || exit 0
+[ -e "$TMP/NONE" ] && exit 1
+cp "$TMP/migrate" "\$3" && chmod 755 "\$3"
+printf '4096\n123\n%s\n' "$TMP/card/my  image.zip"
+EOF
+os_launch() {
+	SLOT_ROOT="$TMP/card" AGS_RUN="$TMP/run" SLOT_FS="$TMP/fs" AGS_SLOT="sh $TMP/os-slot" \
+		sh "$SCRIPT" 2>/dev/null || true
+}
+echo pack > "$TMP/card/unslot-v9.9.9.pak"
+os_launch
+[ "$(cat "$TMP/migrated")" = "$(printf '%s\n' "$TMP/card/my  image.zip" 4096 123 "$TMP/card" /)" ] ||
+	fail "the migrator was given: $(cat "$TMP/migrated")"
+[ "$(cat "$TMP/asked")" = "ran --os-image" ] || fail "slot ran beside the migrator: $(cat "$TMP/asked")"
+rm -f "$TMP/migrated" "$TMP/card/unslot-v9.9.9.pak"
+os_launch
+[ ! -e "$TMP/migrated" ] || fail "the migrator ran twice in one boot"
+[ "$(tail -n 1 "$TMP/asked")" = "ran " ] || fail "slot did not start after the migrator gave up"
+grep -q "battery low" "$TMP/card/Logs/update.log" || fail "what the migrator said was lost"
+
+setup
+: > "$TMP/NONE"
+os_launch
+[ "$(tail -n 1 "$TMP/asked")" = "ran " ] || fail "slot did not start on a card with no image"
+setup
+rm -f "$TMP/NONE"
+UNSLOT_CHIP=a133p os_launch
+! grep -q -- --os-image "$TMP/asked" || fail "an A133P looked for the H700's OS"

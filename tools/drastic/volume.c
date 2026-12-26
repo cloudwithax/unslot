@@ -160,6 +160,8 @@ int SDL_PollEvent(SDL_Event *e) {
 		real = dlsym(RTLD_NEXT, "SDL_PollEvent");
 	if (bridge_on()) {
 		int got = bridged_event(e, real);
+		if (!got)
+			bridge_idle();
 		if (got != 2)
 			return got;
 		/* A button of slot's: X with Select held opens DraStic's own menu. */

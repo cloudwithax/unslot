@@ -182,6 +182,12 @@ fn inline(line: &str) -> String {
                 i += 2;
                 continue;
             }
+            // Nor has it an arrow, which stands between steps.
+            '→' => {
+                out.push('>');
+                i += 1;
+                continue;
+            }
             c if unshaped(c) => {
                 i += 1;
                 continue;

@@ -193,6 +193,8 @@ cp -f "$BUILD/PPSSPPSDL" "$OUT/PPSSPPSDL"
 cp -f "$DR_SDL" "$OUT/libs/libSDL2-2.0.so.0"
 cp -f "$tmp/libunslot-ppsspp.so" "$OUT/libs/libunslot-ppsspp.so"
 cp -a "$BUILD/assets" "$OUT/assets"
+# A second link in a kept build folder copies the assets into themselves.
+rm -rf "$OUT/assets/assets"
 cp -f "$sdl_src/LICENSE.txt" "$OUT/SDL-LICENSE.txt"
 [ -f "$SRC/LICENSE.TXT" ] && cp -f "$SRC/LICENSE.TXT" "$OUT/LICENSE.TXT" || true
 

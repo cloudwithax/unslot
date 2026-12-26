@@ -24,6 +24,7 @@ pub const RELEASE_KEY: [u8; 32] = [
 
 const FORMAT: &str = "format=unslot-pak/1";
 const ZIP: &str = "MinUI.zip";
+const NOTE_MAX: u64 = 65_536;
 
 /// The chip this build is for, from UNSLOT_CHIP when it was built. The H700's came first, and
 /// its builds set none.
@@ -46,22 +47,39 @@ pub fn file_name_for(version: &str, chip: &str) -> String {
     }
 }
 
-/// Checks a pack on disk without keeping its update in memory.
-pub fn check_file(path: &Path, key: &[u8; 32]) -> Result<String, String> {
+/// Checks a pack on disk without keeping its update in memory. `approved` is as for `unpack`.
+pub fn check_file(path: &Path, key: &[u8; 32], approved: Option<&[u8]>) -> Result<String, String> {
     let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-    check(&mut file, key)
+    read_pack(&mut file, key, approved, &mut std::io::sink())
 }
 
 /// Checks a seekable pack against `key`, discarding the verified update.
 pub fn check(reader: &mut (impl Read + Seek), key: &[u8; 32]) -> Result<String, String> {
-    read_pack(reader, key, &mut std::io::sink())
+    read_pack(reader, key, None, &mut std::io::sink())
 }
 
-/// Copies and checks the update in one pass; a failed copy is never left to install.
-pub fn unpack(path: &Path, out: &Path, key: &[u8; 32]) -> Result<String, String> {
+/// The note of the pack at `path`, unchecked. It holds the zip's checksum, so approving a note
+/// approves the one update it describes.
+pub fn note_of(path: &Path) -> Option<Vec<u8>> {
+    let mut file = std::fs::File::open(path).ok()?;
+    let (at, size) = regions(&mut file).ok()?[0].filter(|(_, size)| *size <= NOTE_MAX)?;
+    let mut note = vec![0; size as usize];
+    file.seek(SeekFrom::Start(at)).ok()?;
+    file.read_exact(&mut note).ok()?;
+    Some(note)
+}
+
+/// Copies and checks the update in one pass; a failed copy is never left to install. A pack whose
+/// note is `approved`, one from a custom update server, needs no signature of unslot's.
+pub fn unpack(
+    path: &Path,
+    out: &Path,
+    key: &[u8; 32],
+    approved: Option<&[u8]>,
+) -> Result<String, String> {
     let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let mut output = std::fs::File::create(out).map_err(|e| e.to_string())?;
-    let result = read_pack(&mut file, key, &mut output);
+    let result = read_pack(&mut file, key, approved, &mut output);
     drop(output);
     if result.is_err() {
         let _ = std::fs::remove_file(out);
@@ -72,6 +90,7 @@ pub fn unpack(path: &Path, out: &Path, key: &[u8; 32]) -> Result<String, String>
 fn read_pack(
     reader: &mut (impl Read + Seek),
     key: &[u8; 32],
+    approved: Option<&[u8]>,
     output: &mut impl Write,
 ) -> Result<String, String> {
     let entries = regions(reader).map_err(|_| "this is not an unslot pack")?;
@@ -80,7 +99,7 @@ fn read_pack(
     };
     let mut small = |index| -> Result<Vec<u8>, String> {
         let (at, size) = entry(index)?;
-        if size > 65_536 {
+        if size > NOTE_MAX {
             return Err("the pack's note or signature is too large".into());
         }
         let mut bytes = vec![0; size as usize];
@@ -92,7 +111,7 @@ fn read_pack(
     };
     let note = small(0)?;
     let sig = small(1)?;
-    let (version, want) = check_note(&note, &sig, key)?;
+    let (version, want) = check_note(&note, &sig, key, approved)?;
     let (at, mut remaining) = entry(2)?;
     reader
         .seek(SeekFrom::Start(at))
@@ -121,13 +140,16 @@ fn check_note<'a>(
     note: &'a [u8],
     sig: &[u8],
     key: &[u8; 32],
+    approved: Option<&[u8]>,
 ) -> Result<(&'a str, &'a str), String> {
-    verify(
-        "the pack",
-        note,
-        std::str::from_utf8(sig).unwrap_or_default(),
-        key,
-    )?;
+    if approved != Some(note) {
+        verify(
+            "the pack",
+            note,
+            std::str::from_utf8(sig).unwrap_or_default(),
+            key,
+        )?;
+    }
 
     let note = std::str::from_utf8(note).map_err(|_| "the pack's note is not text")?;
     let field = |key: &str| {
@@ -350,7 +372,7 @@ mod tests {
 
     fn check(bytes: &[u8], key: &[u8; 32]) -> Result<Checked, String> {
         let mut zip = Vec::new();
-        let version = read_pack(&mut Cursor::new(bytes), key, &mut zip)?;
+        let version = read_pack(&mut Cursor::new(bytes), key, None, &mut zip)?;
         Ok(Checked { version, zip })
     }
 
@@ -377,7 +399,7 @@ mod tests {
         let zip = vec![42; 200_000];
         let good = pack("v2.11.0", &zip, TEST_SEED, |_| {});
         std::fs::write(&path, &good).unwrap();
-        assert_eq!(unpack(&path, &out, &test_key()).unwrap(), "v2.11.0");
+        assert_eq!(unpack(&path, &out, &test_key(), None).unwrap(), "v2.11.0");
         assert_eq!(std::fs::read(&out).unwrap(), zip);
         let entries = stored_entries(&good).unwrap();
         let swapped = stored_zip(&[
@@ -386,7 +408,7 @@ mod tests {
             (ZIP, b"swapped"),
         ]);
         std::fs::write(&path, swapped).unwrap();
-        assert!(unpack(&path, &out, &test_key())
+        assert!(unpack(&path, &out, &test_key(), None)
             .unwrap_err()
             .contains("not the one it was signed with"));
         assert!(!out.exists());
@@ -403,7 +425,8 @@ mod tests {
             check_note(
                 RELEASE_NOTE.as_bytes(),
                 RELEASE_SIG.as_bytes(),
-                &RELEASE_KEY
+                &RELEASE_KEY,
+                None
             )
             .unwrap(),
             ("v2.11.0", RELEASE_SHA)
@@ -523,6 +546,31 @@ mod tests {
         assert!(check(&bytes, &test_key()).is_err());
         // Nor does unslot's own key take a test pack.
         assert!(check(&pack("v2.2.0", b"x", TEST_SEED, |_| {}), &RELEASE_KEY).is_err());
+    }
+
+    #[test]
+    fn an_approved_note_stands_in_for_the_signature_of_its_own_zip_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("update.pak");
+        let bytes = pack("v2.2.0", b"the update", [9; 32], |_| {});
+        std::fs::write(&path, &bytes).unwrap();
+        let approved = note_of(&path).unwrap();
+        let check = || check_file(&path, &test_key(), Some(&approved));
+        assert_eq!(check().unwrap(), "v2.2.0");
+        assert!(
+            check_file(&path, &test_key(), None).is_err(),
+            "it was signed all along"
+        );
+        let entries = stored_entries(&bytes).unwrap();
+        let swapped = stored_zip(&[
+            ("pak", entries[0].1),
+            ("pak.sig", entries[1].1),
+            (ZIP, b"something else"),
+        ]);
+        std::fs::write(&path, swapped).unwrap();
+        assert!(check().is_err());
+        std::fs::write(&path, pack("v2.2.1", b"the update", [9; 32], |_| {})).unwrap();
+        assert!(check().is_err());
     }
 
     #[test]

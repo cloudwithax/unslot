@@ -21,17 +21,12 @@ PATH="$PATH:/usr/sbin:/sbin"
 TARGET="$1"
 TREE="$2"
 OUT="$3"
-# BaseOS's latest release unless BASEOS_VERSION names one, as 1.5.4.
-if [ -z "${BASEOS_VERSION:-}" ]; then
-	latest="$(curl -fsSIL -o /dev/null -w '%{url_effective}' https://github.com/pvaibhav/BaseOS/releases/latest)"
-	BASEOS_VERSION="${latest##*/v}"
-	case "$BASEOS_VERSION" in
-	[0-9]*.[0-9]*) ;;
-	*) echo "no latest BaseOS release: '$latest'" >&2; exit 1 ;;
-	esac
-fi
+# unslot's own BaseOS, which opens an ext4 p7; the original project's stops at WRONG CARD FORMAT
+# from 1.7.1. BASEOS_VERSION names another of its releases.
+BASEOS_REPO=cloudwithax/BaseOS
+BASEOS_VERSION="${BASEOS_VERSION:-1.7.2.1}"
 CACHE="${IMAGE_CACHE:-$HOME/.cache/unslot-image}"
-RELEASE="https://github.com/pvaibhav/BaseOS/releases/download/v$BASEOS_VERSION"
+RELEASE="https://github.com/$BASEOS_REPO/releases/download/v$BASEOS_VERSION"
 SECTOR=512
 
 [ -f "$TREE/System/slot" ] || { echo "$TREE has no System/slot" >&2; exit 1; }
@@ -74,10 +69,10 @@ if curl -fsSL -o "$CACHE/SHA256SUMS-$BASEOS_VERSION" "$RELEASE/SHA256SUMS" 2> /d
 	sum="$(awk -v z="$zip" '{ n = split($2, p, "/"); if (p[n] == z || p[n] == "*" z) print $1 }' \
 		"$CACHE/SHA256SUMS-$BASEOS_VERSION")"
 elif command -v gh > /dev/null 2>&1; then
-	sum="$(gh api "repos/pvaibhav/BaseOS/releases/tags/v$BASEOS_VERSION" \
+	sum="$(gh api "repos/$BASEOS_REPO/releases/tags/v$BASEOS_VERSION" \
 		--jq ".assets[] | select(.name == \"$zip\") | .digest // empty" | sed 's/^sha256://')"
 else
-	sum="$(curl -fsSL "https://api.github.com/repos/pvaibhav/BaseOS/releases/tags/v$BASEOS_VERSION" |
+	sum="$(curl -fsSL "https://api.github.com/repos/$BASEOS_REPO/releases/tags/v$BASEOS_VERSION" |
 		awk -v z="\"$zip\"" '
 			$0 ~ "\"name\"[[:space:]]*:[[:space:]]*" z { found = 1; next }
 			found && /"digest"[[:space:]]*:[[:space:]]*"sha256:/ {
@@ -174,7 +169,7 @@ debugfs -R "dump /usr/share/baseos/baseos.conf $work/baseos.conf" "$work/rootfs"
 tree_mib=$(du -sm "$TREE" | cut -f1)
 data_mib=$(((tree_mib + 256 + 255) / 256 * 256))
 [ "$data_mib" -ge 512 ] || data_mib=512
-curl -fsSL -o "$work/gptgrow.c" "https://raw.githubusercontent.com/pvaibhav/BaseOS/v$BASEOS_VERSION/tools/gptgrow.c"
+curl -fsSL -o "$work/gptgrow.c" "https://raw.githubusercontent.com/$BASEOS_REPO/v$BASEOS_VERSION/rootfs/src/gptgrow.c"
 cc -O2 -o "$work/gptgrow" "$work/gptgrow.c"
 truncate -s $(((DATA_START + data_mib * 2048 + 4) * SECTOR)) "$img"
 "$work/gptgrow" "$img" > /dev/null 2>&1 || true

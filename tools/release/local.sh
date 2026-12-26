@@ -21,6 +21,8 @@ REPO="cloudwithax/unslot"
 PUBLISH="${PUBLISH:-1}"
 cd "$(dirname "$0")/../.."
 KEYS="$HOME/.config/unslot"
+# A release is never a development build.
+unset UNSLOT_DEV
 [ -n "${UNSLOT_PAK_KEY:-}" ] || [ ! -f "$KEYS/pak-signing.seed" ] ||
 	export UNSLOT_PAK_KEY="$(cat "$KEYS/pak-signing.seed")"
 [ -n "${UNSLOT_SS_DEVID:-}" ] || [ ! -f "$KEYS/ss.env" ] || . "$KEYS/ss.env"

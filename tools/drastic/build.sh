@@ -8,8 +8,9 @@
 #   game_database.xml  DraStic's per-game fixes, from the same commit
 #   libs/libSDL2-2.0.so.0
 #                      SDL 2.30 as trngaje's SDL_drastic has it, with Knulli's H700 patches for
-#                      the Mali's fbdev and mali-any-size.patch, built against nothing but glibc
-#                      so it runs on BaseOS; PortMaster's ports run on it too
+#                      the Mali's fbdev, mali-any-size.patch, named-pads.patch and
+#                      gptokeyb-keys.patch, built against nothing but glibc so it runs on
+#                      BaseOS; PortMaster's ports run on it too
 #   libs/libunslot-drastic.so
 #                      tools/drastic/volume.c, preloaded into DraStic for slot's volume keys
 #   drastic_readme.txt DraStic's readme, for System/licenses
@@ -92,6 +93,10 @@ EOF
 # Then unslot's: a fullscreen window keeps the size it asked for, which the blitter scales to the
 # panel, so a port that asks for 640x480 fills the screen instead of a corner of it.
 patch -d "$src" -p1 -s < "$here/mali-any-size.patch"
+# And a pad SDL_JOYSTICK_DEVICE names is a joystick, or PortMaster's ports get no controls.
+patch -d "$src" -p1 -s < "$here/named-pads.patch"
+# And gptokeyb's keyboard is read, or the ports it types for get none of its keys.
+patch -d "$src" -p1 -s < "$here/gptokeyb-keys.patch"
 
 # ALSA's headers, and the library configure links its check against; SDL itself opens
 # BaseOS's libasound when it starts.

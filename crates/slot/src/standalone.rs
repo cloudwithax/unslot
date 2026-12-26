@@ -184,7 +184,8 @@ impl StandaloneCore {
     }
 
     fn bridge(&self) -> &Bridge {
-        // SAFETY: mapped for the life of the core; the shim only writes it while slot waits.
+        // SAFETY: mapped for the life of the core; the shim only writes it while slot waits, but
+        // for the pixels of DraStic's menu, any of which are a picture.
         unsafe { &*self.mem }
     }
 

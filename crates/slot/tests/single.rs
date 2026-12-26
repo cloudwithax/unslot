@@ -4,6 +4,7 @@ use common::{app_playing_in, boot, tmp_root_with_carts};
 use slot::app::Phase;
 use slot_input::Action;
 use slot_store::{write_slot_state, SlotState};
+use slot_ui::QuickRow;
 
 #[test]
 fn one_cart_boots_straight_into_the_game() {
@@ -32,15 +33,18 @@ fn one_cart_boots_even_when_slot_state_names_a_cart_that_is_gone() {
 }
 
 #[test]
-fn eject_is_refused_with_only_one_cart() {
+fn the_only_cart_still_ejects_to_the_shelf() {
     let d = tmp_root_with_carts(&["Emerald"]);
     let mut a = app_playing_in(d.path(), "Emerald");
+    assert!(!a.in_game_hidden().contains(&QuickRow::ExitGame));
     a.apply(Action::Eject);
+    for _ in 0..240 {
+        a.update(1.0 / 60.0);
+    }
     assert!(
-        matches!(a.phase(), Phase::Playing { .. }),
-        "it ejected with nowhere to go"
+        matches!(a.phase(), Phase::Shelf),
+        "there was no way out of the only game on the card"
     );
-    assert!(a.refusal_active(a.now()), "the held MENU said nothing");
 }
 
 #[test]

@@ -38,3 +38,10 @@ debug = false
 inherits = "release"
 lto = "fat"
 codegen-units = 1
+
+# For trying a change on a handheld (task build:boat): several times faster to build, a bigger
+# binary. Never ships.
+[profile.device-dev]
+inherits = "release"
+lto = "off"
+codegen-units = 16

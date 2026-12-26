@@ -48,7 +48,7 @@ reset() {
 		'sleep 30'
 	# syncthing writes a config with the defaults for new folders, and knows its device ID.
 	make_fake "$TMP/svc/syncthing" "$TMP/syncthing.log" \
-		"[ \"\$1\" = generate ] && cat > \"$TMP/syncthing.in\" && printf '%s\\n' '<folder id=\"\" label=\"\" path=\"\" type=\"sendreceive\" ignorePerms=\"false\">' '<folder id=\"saves\" path=\"/x\" ignorePerms=\"false\">' > \"\${2#--home=}/config.xml\"" \
+		"[ \"\$1\" = generate ] && : > \"\${2#--home=}/.syncthing.tmp.1\" && cat > \"$TMP/syncthing.in\" && printf '%s\\n' '<folder id=\"\" label=\"\" path=\"\" type=\"sendreceive\" ignorePerms=\"false\">' '<folder id=\"saves\" path=\"/x\" ignorePerms=\"false\">' > \"\${2#--home=}/config.xml\"" \
 		"[ \"\$1\" = device-id ] && echo ABCDEFG-1234567" \
 		"[ \"\$1\" = serve ] && exec sleep 30"
 	make_fake "$TMP/svc/wireguard-go" "$TMP/wg.log" ": > \"$TMP/wg/wg0.sock\""
@@ -124,6 +124,7 @@ wait_syncthing 1 || fail "syncthing did not start"
 [ "$(cat "$TMP/st.out")" = ABCDEFG-1234567 ] || fail "syncthing on did not print the device ID"
 grep -q -- "generate --home=$TMP/card/Config/syncthing --gui-user=root --gui-password=-" "$TMP/syncthing.log" ||
 	fail "syncthing was not set up on the card with root's login"
+[ ! -e "$TMP/card/Config/syncthing/.syncthing.tmp.1" ] || fail "syncthing's unfinished save was left on the card"
 [ "$(cat "$TMP/syncthing.in")" = pw ] || fail "the password did not reach syncthing generate"
 grep -q "<folder id=\"\" label=\"\" path=\"$TMP/card\" .*ignorePerms=\"true\"" "$TMP/card/Config/syncthing/config.xml" ||
 	fail "new folders do not default to the card"

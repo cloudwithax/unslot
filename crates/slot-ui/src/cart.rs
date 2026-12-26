@@ -770,7 +770,8 @@ fn generated_label_with(s: &Spec, title: &str, bg: [u8; 3]) -> Vec<u8> {
 /// centred icon glyph from the symbols font, and the app name printed underneath.
 fn app_label(s: &Spec, title: &str) -> Vec<u8> {
     use crate::app_pages::{
-        Glyph, BOOKS_ACCENT, FILES_ACCENT, GALLERY_ACCENT, MANUALS_ACCENT, MUSIC_ACCENT,
+        Glyph, BOOKS_ACCENT, BROWSER_ACCENT, FILES_ACCENT, GALLERY_ACCENT, MANUALS_ACCENT,
+        MUSIC_ACCENT,
     };
 
     let (_, _, lw, lh) = s.label;
@@ -780,6 +781,7 @@ fn app_label(s: &Spec, title: &str) -> Vec<u8> {
         "Manuals" => (Glyph::Text, MANUALS_ACCENT),
         "Gallery" => (Glyph::Pictures, GALLERY_ACCENT),
         "Music" => (Glyph::Music, MUSIC_ACCENT),
+        "Browser" => (Glyph::Globe, BROWSER_ACCENT),
         _ => (Glyph::Card, [0xb0, 0xb2, 0xbc]),
     };
 

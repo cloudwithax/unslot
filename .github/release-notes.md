@@ -1,6 +1,27 @@
+## Install this with Reload, not Restart
+
+**Do not press Restart to Install, restart or shut down.** The unslot you have now may already have downloaded a BaseOS update that cannot open cards flashed from an unslot image, and a restart installs it before this release can stop it.
+
+1. Download this update, then press B until you are back at the Settings list.
+2. Open **Power**, below Playtime, and choose **Reload unslot**.
+3. The screen says RELOADING for about 4 minutes. Keep the power connected and do not switch it off.
+
+Reload installs only unslot, which then sets that BaseOS update aside for good. Once this release is running, restarting is safe again. The install needs about 2 GB free on the card before the download.
+
+Already at `WRONG CARD FORMAT`? Do not reflash or format the card: your games and saves are still on it. If your handheld has a second card slot, [unslot's own BaseOS 1.7.2.1](https://github.com/cloudwithax/BaseOS/releases/tag/v1.7.2.1) on a spare card should bring it back: the steps are on that page.
+
 ## Changes
 
-- **H700 Bundled Cores Hotfix (GLIBC 2.38/2.39)**: fixed 22 bundled libretro cores (`snes9x`, `pcsx_rearmed`, `fbneo`, `mame2003_plus`, `picodrive`, `stella2014`, `handy`, `gearsystem`, `gearcoleco`, `gw`, `a5200`, `bluemsx`, `dosbox_pure`, `mednafen_pcfx`, `mednafen_supergrafx`, `mednafen_vb`, `neocd`, `puae2021`, `px68k`, `retro8`, `scummvm`, `tic80`) that failed to launch on H700 BaseOS (glibc 2.35) in v2.21.0 after libretro's buildbot upgraded to GLIBC 2.38/2.39. H700 builds now bundle unslot's pinned Cortex-A53 glibc 2.23 core builds and enforce the BaseOS glibc/libstdc++ ceiling in `tools/release/check-h700.sh`.
+- **Custom update servers**: Settings → Online → Updates → **Update Server** takes unslot's updates from another repository's releases, for trying builds in development. Type `owner/repo` for GitHub, or an `https://` link to a repository on GitHub, GitLab, Gitea or Forgejo. unslot looks there first and turns away anything that is not a repository with a release for your handheld, then warns that going back to official could break before it changes anything. BaseOS updates do not change with it.
+- **Restore official updates**: the same row goes back to unslot's own releases, and offers the latest one in place of a custom build even if its version is lower.
+- **Development builds are marked**: a build made with `UNSLOT_DEV=1` has black and yellow tape along the footer with `DEV BUILD` and its version.
+- **Browser**: a web browser app on H700 handhelds, with the address bar on screen: move the pointer up to it with the D-pad or stick, press A, and type on a keyboard docked under the page. Its start page has your bookmarks and the pages you visited last. It keeps the Servo engine of [RetSurf](https://github.com/mxmgorin/retsurf), by mxmgorin, under unslot's own interface. Its source is at [cloudwithax/unslot-browser](https://github.com/cloudwithax/unslot-browser).
+- **BaseOS updates come only from unslot's own BaseOS now**, which opens the ext4 cards unslot's images make. The original project's 1.7.1 and later do not, and stop at `WRONG CARD FORMAT`. One already waiting on the card is set aside as soon as this release starts.
+- **DS shoulder buttons and menu**: L and R reach DS games, which had lost them to unslot's picture size, and Select + X opens DraStic's menu, or PPSSPP's in a PSP game, instead of unslot's Core Options.
+- **The only game on a card can be left**: with one game on the card, Exit Game is in the menu and holding Menu goes back to the shelf, where Settings and Power are. The card still starts straight into the game.
+- **PortMaster ports get their controls back**: the SDL they run on turned away the handheld's own pad and every other controller, and never read the keyboard gptokeyb types on for ports that are played with keys.
+- **DraStic's own menu answers at once**: each press in it took up to four seconds.
+- **PPSSPP's own menu is shown whole**: Select + X showed only the middle of it on every screen taller than the PSP's, with Continue and Settings cut off.
 
 The full list is in [CHANGELOG.md](https://github.com/cloudwithax/unslot/blob/$TAG/CHANGELOG.md).
 
@@ -30,7 +51,7 @@ The `.img.zip` files are images of a whole card: BaseOS, the small Linux these h
 
 ## Already running unslot
 
-Settings → Online → Updates downloads `unslot-$TAG.pak` and installs it when you restart. Or copy `unslot-$TAG.pak` to the root of the card yourself and restart with the power connected. unslot installs it only if it is a signed unslot release; your games, saves and settings stay.
+Settings → Online → Updates downloads `unslot-$TAG.pak`; then choose Settings → Power → Reload unslot to install it. Or copy `unslot-$TAG.pak` to the root of the card over File sharing and reload the same way. unslot installs it only if it is a signed unslot release; your games, saves and settings stay.
 
 ## TrimUI A133P (Brick Pro, Brick, Smart Pro)
 

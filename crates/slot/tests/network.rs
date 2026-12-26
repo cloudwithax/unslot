@@ -609,6 +609,145 @@ fn updates_offer_the_newer_releases_and_a_downloaded_one_restarts_to_install() {
     assert!(a.restarting(), "A on a downloaded update did not restart");
 }
 
+fn type_server(a: &mut App, name: &str) {
+    press(a, Btn::A);
+    for ch in name.chars() {
+        // The slash is on Shift.
+        if ch == '/' {
+            press(a, Btn::Select);
+        }
+        let keys = a.keyboard().expect("no keyboard");
+        let (r, c) = (0..keys.rows().len())
+            .find_map(|r| {
+                let at = |cap: &_| keys.label(*cap) == ch.to_string();
+                keys.rows()[r].iter().position(at).map(|c| (r, c))
+            })
+            .unwrap_or_else(|| panic!("no {ch:?} key"));
+        while a.keyboard().unwrap().row() != r {
+            press(a, Btn::Down);
+        }
+        while a.keyboard().unwrap().col() != c {
+            press(a, Btn::Right);
+        }
+        press(a, Btn::A);
+        if ch == '/' {
+            press(a, Btn::Select);
+        }
+    }
+    press(a, Btn::Start);
+}
+
+/// The page's text while it asks about the server.
+fn asked(a: &App) -> Option<String> {
+    match a.page_model() {
+        Some(PageModel::Text(p)) => {
+            assert!(
+                p.lines.len() <= slot_ui::TEXT_LINES,
+                "the warning is cut short"
+            );
+            Some(format!("{} {}", p.title, p.lines.join(" ")))
+        }
+        _ => None,
+    }
+}
+
+#[test]
+fn a_custom_server_is_warned_of_then_used_and_official_updates_can_be_restored() {
+    use slot::update::{SimUpdates, Stage};
+    let d = tmp_root_with_carts(&["Emerald", "Fusion"]);
+    let version = d.path().join("System/version");
+    std::fs::write(&version, "v2.17.0\n").unwrap();
+    let mut a = on_updates(&d);
+    until(&mut a, |a| detail(a, "unslot") == "Up to date");
+    press(&mut a, Btn::Up);
+    assert_eq!(detail(&a, "Update Server"), "Official");
+    // Once BaseOS has been looked for as well.
+    until(&mut a, |a| {
+        action(a) == Some("Use a Custom Server".to_string())
+    });
+
+    // One with no releases is denied, and nothing changes.
+    type_server(&mut a, "dev/empty");
+    until(&mut a, |a| list(a).status.contains("no release yet"));
+    assert_eq!(detail(&a, "Update Server"), "Official");
+
+    // Backing out of the warning changes nothing either, and A does not agree to it.
+    type_server(&mut a, "dev/unslot");
+    until(&mut a, |a| asked(a).is_some());
+    let warning = asked(&a).unwrap();
+    assert!(warning.contains("dev/unslot has unslot v2.18.0-dev.1"));
+    assert!(warning.contains("could break"), "{warning}");
+    press(&mut a, Btn::A);
+    a.update(0.05);
+    assert!(asked(&a).is_some(), "A agreed to the server");
+    press(&mut a, Btn::B);
+    until(&mut a, |a| asked(a).is_none());
+    assert_eq!(detail(&a, "Update Server"), "Official");
+
+    type_server(&mut a, "dev/unslot");
+    until(&mut a, |a| asked(a).is_some());
+    press(&mut a, Btn::X);
+    let custom = format!("{} available", SimUpdates::CUSTOM);
+    until(&mut a, |a| {
+        asked(a).is_none()
+            && detail(a, "Update Server") == "Custom"
+            && detail(a, "unslot") == custom
+    });
+    assert_eq!(list(&a).status, "unslot updates come from dev/unslot");
+    until(&mut a, |a| {
+        a.updates_view().baseos.as_ref().map(|t| &t.stage)
+            == Some(&Stage::Available(SimUpdates::BASEOS.into()))
+    });
+    press(&mut a, Btn::Down);
+    press(&mut a, Btn::A);
+    until(&mut a, |a| detail(a, "unslot") == "Ready to install");
+    let pak = d.path().join(slot::pak::file_name(SimUpdates::CUSTOM));
+    assert!(pak.exists());
+
+    // The launcher has slot unpack it, and moves what that leaves into the new System.
+    let key = slot::pak::build::test_key();
+    let zip = d.path().join("out.zip");
+    slot::update::unpack(&pak, &zip, &key).expect("the approved pack was refused");
+    let from = d.path().join(".unslot-update/from-server");
+    assert_eq!(
+        std::fs::read_to_string(&from).unwrap(),
+        "https://github.com/dev/unslot\n"
+    );
+    std::fs::rename(from, d.path().join("System/from-server")).unwrap();
+    std::fs::write(&version, "v2.18.0-dev.1\n").unwrap();
+    drop(a);
+    // Or the first start of the new version opens on them.
+    std::fs::remove_file(d.path().join(slot::release_notes::NOTES_FILE)).unwrap();
+
+    let mut a = on_updates(&d);
+    until(&mut a, |a| detail(a, "unslot") == "Ready to install");
+    press(&mut a, Btn::Up);
+    until(&mut a, |a| {
+        action(a) == Some("Restore Official".to_string())
+    });
+    press(&mut a, Btn::A);
+    until(&mut a, |a| asked(a).is_some());
+    assert!(asked(&a).unwrap().contains("could break"));
+    press(&mut a, Btn::X);
+    let official = format!("{} available", SimUpdates::UNSLOT);
+    until(&mut a, |a| {
+        asked(a).is_none()
+            && detail(a, "Update Server") == "Official"
+            && detail(a, "unslot") == official
+    });
+    assert!(!pak.exists(), "the custom pack was left to install");
+    press(&mut a, Btn::Down);
+    assert_eq!(
+        action(&a),
+        Some(format!("Go Back to {}", SimUpdates::UNSLOT))
+    );
+    press(&mut a, Btn::A);
+    until(&mut a, |a| detail(a, "unslot") == "Ready to install");
+    let pak = d.path().join(slot::pak::file_name(SimUpdates::UNSLOT));
+    slot::update::unpack(&pak, &zip, &key).unwrap();
+    assert!(!d.path().join(".unslot-update/from-server").exists());
+}
+
 #[test]
 fn game_art_labels_what_it_finds_and_shows_it_without_a_restart() {
     let d = tmp_root_with_carts(&["Emerald", "Fusion"]);

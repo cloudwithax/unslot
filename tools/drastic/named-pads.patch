@@ -1,0 +1,55 @@
+--- a/src/joystick/linux/SDL_sysjoystick.c
++++ b/src/joystick/linux/SDL_sysjoystick.c
+@@ -255,8 +255,30 @@ static int GuessDeviceClass(int fd)
+     return SDL_EVDEV_GuessDeviceClass(evbit, absbit, keybit, relbit);
+ }
+ 
+-static int GuessIsJoystick(int fd)
++/* SDL_drastic calls no evdev node a joystick, so one is taken only where SDL_JOYSTICK_DEVICE
++   names it, as unslot does for ports, there being no udev to say which are pads. */
++static int IsNamedJoystick(const char *path)
+ {
++    const char *devices = SDL_GetHint(SDL_HINT_JOYSTICK_DEVICE);
++    size_t len = SDL_strlen(path);
++
++    while (devices && *devices) {
++        const char *end = SDL_strchr(devices, ':');
++        size_t n = end ? (size_t)(end - devices) : SDL_strlen(devices);
++        if (n == len && SDL_strncmp(devices, path, len) == 0) {
++            return 1;
++        }
++        devices = end ? end + 1 : NULL;
++    }
++    return 0;
++}
++
++static int GuessIsJoystick(const char *path, int fd)
++{
++    if (IsNamedJoystick(path)) {
++        return 1;
++    }
++
+     if (GuessDeviceClass(fd) & SDL_UDEV_DEVICE_JOYSTICK) {
+         return 1;
+     }
+@@ -298,7 +320,7 @@ static int IsJoystick(const char *path, int *fd, char **name_return, Uint16 *ven
+ 
+     if (ioctl(*fd, JSIOCGNAME(sizeof(product_string)), product_string) <= 0) {
+         /* When udev enumeration or classification, we only got joysticks here, so no need to test */
+-        if (enumeration_method != ENUMERATION_LIBUDEV && !class && !GuessIsJoystick(*fd)) {
++        if (enumeration_method != ENUMERATION_LIBUDEV && !class && !GuessIsJoystick(path, *fd)) {
+             return 0;
+         }
+ 
+@@ -1285,7 +1307,10 @@ static void ConfigJoystick(SDL_Joystick *joystick, int fd, int fd_sensor)
+         (ioctl(fd, EVIOCGBIT(EV_REL, sizeof(relbit)), relbit) >= 0)) {
+ 
+         /* Get the number of buttons, axes, and other thingamajigs */
+-      for (i = 0; i < KEY_MAX; ++i) {
++      /* Numbered as SDL itself numbers them, which is what controller mappings are written for:
++         from BTN_JOYSTICK up, then the keys below it. */
++      for (t = 0; t < KEY_MAX; ++t) {
++            i = (t + BTN_JOYSTICK) % KEY_MAX;
+             if (test_bit(i, keybit)) {
+ #ifdef DEBUG_INPUT_EVENTS
+                 SDL_Log("Joystick has button: 0x%x\n", i);

@@ -194,6 +194,8 @@ impl Session {
         let mut actions = Vec::new();
         let latched = self.gestures.ff_latched();
         self.gestures.set_game_triggers(self.app.game_triggers());
+        self.gestures
+            .set_game_menu_chord(self.app.game_menu_chord());
         for ev in events {
             self.app.note_input(now);
             match ev {

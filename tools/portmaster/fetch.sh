@@ -209,11 +209,14 @@ while IFS="$(printf '\t')" read -r arch role pkg ver sha deb_path spec; do
 				dst_name="$item"
 				;;
 			esac
+			# In a set order, as find's own is the disk's. libvpx's armhf package has a NEON
+			# build beside its plain one, and every handheld here has NEON.
 			found="$(find "$u" \( -type f -o -type l \) -name "$src_name" \
 				! -path '*/gio/*' ! -path '*/gdk-pixbuf*' ! -path '*/pango/*' \
 				! -path '*/krb5/plugins/*' ! -path '*/sasl2/*' ! -path '*/jack/*' \
 				! -path '*/ao/*' ! -path '*/libdecor/*' ! -path '*/audit/*' \
-				! -path '*/pkcs11/*' ! -path '*/gconv/*' | head -n 1)"
+				! -path '*/pkcs11/*' ! -path '*/gconv/*' | LC_ALL=C sort |
+				awk 'NR == 1 { f = $0 } /\/neon\// && !n { n = $0 } END { print n ? n : f }')"
 			[ -n "$found" ] || { echo "missing $src_name in $bn" >&2; exit 1; }
 			cp -L "$found" "$OUT/$libdir/$dst_name"
 			file "$OUT/$libdir/$dst_name" | grep -q "$arch_pat"

@@ -120,6 +120,7 @@ pub struct Gestures {
     r2_last_release: Option<Millis>,
     rewinding: bool,
     game_triggers: bool,
+    game_menu_chord: bool,
 }
 
 fn ramp_due(down: Option<Millis>, last: Option<Millis>, now: Millis) -> bool {
@@ -149,6 +150,12 @@ impl Gestures {
     /// rewinding and fast forwarding.
     pub fn set_game_triggers(&mut self, on: bool) {
         self.game_triggers = on;
+    }
+
+    /// Hands Select + X to the game, for an emulator that opens its own menu on it, instead of
+    /// opening the core's options.
+    pub fn set_game_menu_chord(&mut self, on: bool) {
+        self.game_menu_chord = on;
     }
 
     pub fn ff_latched(&self) -> bool {
@@ -219,7 +226,8 @@ impl Gestures {
             return vec![action];
         }
         if self.chording(now) {
-            if let Some((bit, action)) = chord(b) {
+            if let Some((bit, action)) = chord(b).filter(|_| !(b == Btn::X && self.game_menu_chord))
+            {
                 self.mark_chorded();
                 self.chord_held |= bit;
                 return vec![action];
